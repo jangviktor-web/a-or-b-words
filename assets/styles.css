@@ -751,3 +751,212 @@ button:disabled { opacity: 0.55; cursor: not-allowed; }
 #fab-row { position: absolute; right: 14px; bottom: calc(14px + env(safe-area-inset-bottom)); display: flex; gap: 8px; z-index: 30; }
 #fab-row button { background: var(--surface, #1c1c1e); color: var(--text, #eee); border: 1px solid var(--border, #333); border-radius: 999px; padding: 9px 16px; font-size: 0.95rem; cursor: pointer; opacity: 0.92; }
 #fab-row button:active { transform: scale(0.96); }
+
+/* ================= v2.2 新增 ================= */
+
+/* 今日待复习横幅 */
+#due-banner {
+  display: none;
+  width: min(92%, 640px);
+  margin: 0 auto 10px auto;
+  padding: 9px 14px;
+  border-radius: 12px;
+  border: 1px solid var(--accent);
+  background: var(--accent-soft);
+  color: var(--text);
+  font-size: 0.92rem;
+  font-weight: 700;
+  text-align: center;
+  cursor: pointer;
+  box-sizing: border-box;
+}
+#due-banner.show { display: block; }
+#due-banner:active { transform: scale(0.98); }
+
+/* 题干下方小字（例句中文 / 音标） */
+#stem-sub {
+  width: min(92%, 640px);
+  margin: -6px auto 12px auto;
+  color: var(--text-muted);
+  font-size: 0.86rem;
+  line-height: 1.5;
+  text-align: left;
+  box-sizing: border-box;
+}
+#stem-sub:empty { display: none; }
+
+/* 例句填空：题干是一整句，字号缩小 */
+#stem.cloze-stem {
+  font-size: calc(var(--stem-size, 44px) * 0.62);
+  font-weight: 600;
+  line-height: 1.45;
+  white-space: normal;
+}
+
+/* 连对小字 */
+#combo {
+  margin-top: 6px;
+  font-size: 0.8rem;
+  font-weight: 800;
+  color: var(--star);
+  text-align: center;
+  min-height: 1em;
+}
+
+/* 成就 toast */
+#toast {
+  position: fixed;
+  top: 14px;
+  left: 50%;
+  transform: translate(-50%, -24px);
+  max-width: 92vw;
+  padding: 10px 18px;
+  border-radius: 999px;
+  background: var(--surface);
+  border: 1px solid var(--star);
+  color: var(--text);
+  font-size: 0.9rem;
+  font-weight: 700;
+  box-shadow: 0 6px 22px rgba(0, 0, 0, 0.45);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.25s, transform 0.25s;
+  z-index: 80;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+#toast.show { opacity: 1; transform: translate(-50%, 0); }
+
+/* 拼写模式输入框 */
+.spell-box {
+  display: flex;
+  gap: 10px;
+  width: 100%;
+  box-sizing: border-box;
+}
+#spell-input {
+  flex: 1;
+  min-width: 0;
+  padding: 16px 18px;
+  border-radius: 14px;
+  border: 1px solid var(--border);
+  background: var(--option-bg);
+  color: var(--word);
+  font-family: var(--word-font);
+  font-size: clamp(20px, 4.5vw, 28px);
+  font-weight: 700;
+  outline: none;
+  box-sizing: border-box;
+}
+#spell-input:focus { border-color: var(--accent); box-shadow: 0 0 0 4px var(--accent-soft); }
+#spell-input.correct { background: var(--correct); border-color: var(--correct); color: var(--word-correct); }
+#spell-input.wrong { background: var(--wrong); border-color: var(--wrong); color: var(--word-wrong); }
+#spell-submit {
+  flex: none;
+  padding: 0 18px;
+  border-radius: 14px;
+  border: 1px solid var(--accent);
+  background: var(--accent);
+  color: #fff;
+  font-size: 1rem;
+  font-weight: 700;
+  cursor: pointer;
+}
+#spell-submit:disabled { opacity: 0.6; cursor: default; }
+
+/* 讲解卡：正确拼写 */
+#explain .ex-spell { color: var(--star); font-weight: 700; }
+
+/* 查词 */
+.dict-box { margin-bottom: 16px; }
+#dict-search {
+  width: 100%;
+  padding: 12px 14px;
+  border-radius: 12px;
+  border: 1px solid var(--border);
+  background: var(--option-bg);
+  color: var(--text);
+  font-size: 0.95rem;
+  outline: none;
+  box-sizing: border-box;
+}
+#dict-search:focus { border-color: var(--accent); }
+#dict-results { margin-top: 8px; max-height: 320px; overflow-y: auto; }
+.dict-item { border-bottom: 1px solid var(--border); }
+.dict-row {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  padding: 8px 2px;
+  cursor: pointer;
+  font-size: 0.9rem;
+}
+.dict-w { color: var(--word); font-weight: 700; }
+.dict-ipa { color: var(--ipa); font-size: 0.82rem; }
+.dict-zh { color: var(--text-muted); margin-left: auto; text-align: right; }
+.dict-detail { padding: 4px 2px 10px 2px; font-size: 0.85rem; line-height: 1.5; }
+.dict-detail:empty { display: none; }
+.dd-def { color: var(--text); }
+.dd-ex { color: var(--word); font-style: italic; }
+.dd-ex-zh { color: var(--text-muted); }
+.dd-actions { display: flex; gap: 8px; margin-top: 6px; }
+.dd-actions button {
+  background: var(--option-bg);
+  border: 1px solid var(--border);
+  color: var(--text);
+  border-radius: 10px;
+  padding: 5px 12px;
+  font-size: 0.82rem;
+  cursor: pointer;
+}
+
+/* 成就区 */
+.ach-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(132px, 1fr));
+  gap: 10px;
+  padding-bottom: 20px;
+}
+.ach-card {
+  padding: 10px 12px;
+  border-radius: 12px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text-muted);
+  font-size: 0.8rem;
+  line-height: 1.4;
+  opacity: 0.75;
+  box-sizing: border-box;
+}
+.ach-card.done {
+  opacity: 1;
+  border-color: var(--star);
+  color: var(--text);
+  box-shadow: 0 0 0 1px var(--star) inset;
+}
+.ach-icon { font-size: 1.2rem; }
+.ach-name { font-weight: 800; font-size: 0.9rem; }
+.ach-desc { color: var(--text-muted); font-size: 0.74rem; }
+.ach-state { margin-top: 4px; color: var(--star); font-size: 0.74rem; }
+.ach-card:not(.done) .ach-state { color: var(--text-muted); }
+
+/* 完成页：成绩卡按钮 */
+#complete-actions { display: flex; flex-wrap: wrap; gap: 12px; justify-content: center; }
+.btn-card {
+  padding: 12px 22px;
+  border-radius: 12px;
+  border: 1px solid var(--accent);
+  background: var(--accent-soft);
+  color: var(--text);
+  font-size: 1rem;
+  font-weight: 700;
+  cursor: pointer;
+}
+.btn-card:active { transform: scale(0.97); }
+
+@media (max-width: 420px) {
+  .ach-grid { grid-template-columns: repeat(2, 1fr); }
+  .spell-box { flex-direction: column; }
+  #spell-submit { padding: 12px 18px; }
+}
