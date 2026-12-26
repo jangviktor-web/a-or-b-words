@@ -9,7 +9,7 @@
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <link rel="apple-touch-icon" href="assets/icon-192.png">
 <link rel="icon" type="image/png" href="assets/icon-192.png">
-<link rel="stylesheet" href="assets/styles.css?v=2.0.1">
+<link rel="stylesheet" href="assets/styles.css?v=2.2.0">
 </head>
 <body>
 <div id="shell">
@@ -26,10 +26,13 @@
       <button class="close">✕</button>
     </div>
     <div class="quiz-pad"></div>
+    <div id="due-banner"></div>
+    <div id="toast"></div>
     <div id="stem">加载中…</div>
+    <div id="stem-sub"></div>
     <div id="explain"></div>
     <div id="options-wrap">
-      <div id="dot-row"><div class="dot-matrix" id="dot"></div></div>
+      <div id="dot-row"><div class="dot-matrix" id="dot"></div><div id="combo"></div></div>
       <div id="options-col"></div>
     </div>
     <div id="fab-row">
@@ -40,7 +43,10 @@
       <h2 id="complete-title">本轮完成</h2>
       <div id="complete-words"></div>
       <canvas id="confetti"></canvas>
-      <button class="btn-done" id="complete-done">Done</button>
+      <div id="complete-actions">
+        <button class="btn-card" id="btn-scorecard">📸 生成成绩卡</button>
+        <button class="btn-done" id="complete-done">Done</button>
+      </div>
     </div>
   </section>
   <!-- 设置页 -->
@@ -55,11 +61,11 @@
     </div>
   </section>
 </div>
-<script src="assets/themes.js?v=2.0.1"></script>
-<script src="assets/reading.js?v=2.0.1"></script>
-<script src="assets/music.js?v=2.0.1"></script>
-<script src="data/words.js?v=2.0.1"></script>
-<script src="assets/app.js?v=2.0.1"></script>
+<script src="assets/themes.js?v=2.2.0"></script>
+<script src="assets/reading.js?v=2.2.0"></script>
+<script src="assets/music.js?v=2.2.0"></script>
+<script src="data/words.js?v=2.2.0"></script>
+<script src="assets/app.js?v=2.2.0"></script>
 <script>
 // Service Worker 注册：仅 https/localhost 生效，file:// 静默跳过
 (function () {
