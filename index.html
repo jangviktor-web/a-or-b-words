@@ -4,6 +4,11 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>A or B — 英语口语高频词表</title>
+<meta name="theme-color" content="#0a0a0a">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<link rel="apple-touch-icon" href="assets/icon-192.png">
+<link rel="icon" type="image/png" href="assets/icon-192.png">
 <link rel="stylesheet" href="assets/styles.css">
 </head>
 <body>
@@ -22,6 +27,7 @@
     </div>
     <div class="quiz-pad"></div>
     <div id="stem">加载中…</div>
+    <div id="explain"></div>
     <div id="options-wrap">
       <div id="dot-row"><div class="dot-matrix" id="dot"></div></div>
       <div id="options-col"></div>
@@ -50,5 +56,20 @@
 <script src="assets/music.js"></script>
 <script src="data/words.js"></script>
 <script src="assets/app.js"></script>
+<script>
+// Service Worker 注册：仅 https/localhost 生效，file:// 静默跳过
+(function () {
+  if (!('serviceWorker' in navigator)) return;
+  var proto = location.protocol;
+  if (proto !== 'https:' && location.hostname !== 'localhost' && location.hostname !== '127.0.0.1') return;
+  // manifest 只在 http(s) 下挂：file:// 下挂会报 CORS 警告
+  var lk = document.createElement('link');
+  lk.rel = 'manifest'; lk.href = 'manifest.webmanifest';
+  document.head.appendChild(lk);
+  window.addEventListener('load', function () {
+    navigator.serviceWorker.register('sw.js').catch(function () { /* 静默失败，不影响使用 */ });
+  });
+})();
+</script>
 </body>
 </html>
