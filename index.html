@@ -9,12 +9,13 @@
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <link rel="apple-touch-icon" href="assets/icon-192.png">
 <link rel="icon" type="image/png" href="assets/icon-192.png">
-<link rel="stylesheet" href="assets/styles.css?v=2.2.0">
+<link rel="stylesheet" href="assets/styles.css?v=0.2.3">
 </head>
 <body>
 <div id="shell">
   <!-- 答题页 -->
   <section id="quiz" class="page">
+    <div id="aurora" aria-hidden="true"><i></i><i></i></div>
     <div id="loader">
       <div class="skeleton wide"></div>
       <div class="skeleton short"></div>
@@ -61,11 +62,13 @@
     </div>
   </section>
 </div>
-<script src="assets/themes.js?v=2.2.0"></script>
-<script src="assets/reading.js?v=2.2.0"></script>
-<script src="assets/music.js?v=2.2.0"></script>
-<script src="data/words.js?v=2.2.0"></script>
-<script src="assets/app.js?v=2.2.0"></script>
+<div id="fx-noise" aria-hidden="true"></div>
+<canvas id="fx-canvas" aria-hidden="true"></canvas>
+<script src="assets/themes.js?v=0.2.3"></script>
+<script src="assets/reading.js?v=0.2.3"></script>
+<script src="assets/music.js?v=0.2.3"></script>
+<script src="data/words.js?v=0.2.3"></script>
+<script src="assets/app.js?v=0.2.3"></script>
 <script>
 // Service Worker 注册：仅 https/localhost 生效，file:// 静默跳过
 (function () {
