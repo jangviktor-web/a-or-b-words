@@ -1,5 +1,5 @@
-// sw.js — A or B v2 Service Worker（cache-first，版本 aorb-v2）
-const CACHE = 'aorb-v2.2';
+// sw.js — A or B v2 Service Worker（cache-first，版本 aorb-v0.2.3）
+const CACHE = 'aorb-v0.2.3';
 const ASSETS = [
   './',
   'index.html',
