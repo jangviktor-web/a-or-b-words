@@ -556,6 +556,13 @@ const optionsCol = $('#options-col');
     }).join('');
   }
 
+  var fabS = $('#fab-settings'), fabT = $('#fab-stats');
+  if (fabS) fabS.addEventListener('click', function () { document.querySelector('#settings').scrollIntoView({ behavior: 'smooth' }); });
+  if (fabT) fabT.addEventListener('click', function () {
+    document.querySelector('#settings').scrollIntoView({ behavior: 'smooth' });
+    var bs = document.querySelectorAll('#iconbar button');
+    if (bs[5]) bs[5].click();
+  });
   $('#complete-done').addEventListener('click', function () {
     completeEl.classList.remove('show');
     stopConfetti();
