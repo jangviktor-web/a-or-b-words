@@ -5,6 +5,16 @@
   const STORE = 'aorb:';
   const DEFAULT_GOAL = 9;
   const TTS_RATE = 0.95;
+  // SRS 间隔：box 0..5 → 10分钟/1天/3天/7天/15天/30天
+  const BOX_MS = [10 * 60e3, 864e5, 3 * 864e5, 7 * 864e5, 15 * 864e5, 30 * 864e5];
+  const MODES = [
+    { id: 'def', name: '释义模式（英文释义 → 选词）' },
+    { id: 'zh', name: '中文模式（中文释义 → 选词）' },
+    { id: 'listen', name: '听力模式（听音 → 选词）' },
+    { id: 'rev', name: '反向模式（英文词 → 选中文）' }
+  ];
+
+  const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
   const THEMES = window.THEMES || {};
   const WORD_DATA = window.WORD_DATA || { lists: [], words: [] };
@@ -43,8 +53,23 @@ const optionsCol = $('#options-col');
     settingsHint: false,
     settingsTab: 'learn',
     learnView: 'main',
+    // v2 新增（旧数据缺失时走这些默认值）
+    mode: 'def',          // def | zh | listen | rev
+    explain: true,        // 答后讲解卡
+    sfx: true,            // 对/错音效
+    vibrate: true,        // 手机震动
+    ttsRate: TTS_RATE,    // 0.7 - 1.2
+    ttsLang: 'en-US',     // en-US | en-GB
+    stemSize: 44,         // 题干字号 px（32-52）
+    autoTheme: false,     // 跟随系统深浅色
+    rain: false,          // 雨声层
+    sleepMin: 0,          // 睡眠定时（分钟，0=关）
     round: null
   };
+
+  // v2：SRS 与统计单独存 localStorage（aorb:srs / aorb:stats）
+  let srs = {};              // word -> {box, due, wrong, seen}
+  let stats = { days: {} };  // 'YYYY-MM-DD' -> {answered, correct}
 
   let round = null; // 当前轮次快照（指向 state.round）
   let ttsUtt = null;
@@ -63,7 +88,84 @@ const optionsCol = $('#options-col');
     if (!state.favorites) state.favorites = [];
     if (!state.cleared) state.cleared = [];
     if (state.dailyGoal < 3 || state.dailyGoal > 30) state.dailyGoal = DEFAULT_GOAL;
+    if (!MODES.some((m) => m.id === state.mode)) state.mode = 'def';
+    if (typeof state.explain !== 'boolean') state.explain = true;
+    if (typeof state.sfx !== 'boolean') state.sfx = true;
+    if (typeof state.vibrate !== 'boolean') state.vibrate = true;
+    if (typeof state.ttsRate !== 'number' || state.ttsRate < 0.7 || state.ttsRate > 1.2) state.ttsRate = TTS_RATE;
+    if (state.ttsLang !== 'en-US' && state.ttsLang !== 'en-GB') state.ttsLang = 'en-US';
+    if (typeof state.stemSize !== 'number' || state.stemSize < 32 || state.stemSize > 52) state.stemSize = 44;
+    if (typeof state.autoTheme !== 'boolean') state.autoTheme = false;
+    if (typeof state.rain !== 'boolean') state.rain = false;
+    if (typeof state.sleepMin !== 'number') state.sleepMin = 0;
     round = state.round || null;
+    if (round) { if (!round.requeue) round.requeue = []; if (typeof round.answered !== 'number') round.answered = 0; }
+  }
+
+  // ---------------- SRS（aorb:srs） ----------------
+  function loadSrs() {
+    try { const r = localStorage.getItem(STORE + 'srs'); if (r) srs = JSON.parse(r) || {}; } catch (e) { srs = {}; }
+    if (!srs || typeof srs !== 'object') srs = {};
+  }
+  function saveSrs() {
+    try { localStorage.setItem(STORE + 'srs', JSON.stringify(srs)); } catch (e) { /* quota */ }
+  }
+  function srsMark(word, correct) {
+    const now = Date.now();
+    const r = srs[word] || { box: 0, due: 0, wrong: 0, seen: 0 };
+    r.seen = (r.seen || 0) + 1;
+    if (correct) {
+      r.box = Math.min(5, (r.box || 0) + 1);
+      r.due = now + BOX_MS[r.box];
+    } else {
+      r.box = 0;
+      r.wrong = (r.wrong || 0) + 1;
+      r.due = now + BOX_MS[0];
+    }
+    srs[word] = r;
+    saveSrs();
+    return r;
+  }
+  function weakWords(n) {
+    return Object.keys(srs)
+      .filter((w) => srs[w] && srs[w].wrong > 0)
+      .sort((a, b) => (srs[b].wrong - srs[a].wrong) || (srs[b].seen - srs[a].seen))
+      .slice(0, n || 20);
+  }
+
+  // ---------------- 统计（aorb:stats） ----------------
+  function dayKey(d) {
+    const dt = d || new Date();
+    return dt.getFullYear() + '-' + String(dt.getMonth() + 1).padStart(2, '0') + '-' + String(dt.getDate()).padStart(2, '0');
+  }
+  function loadStats() {
+    try {
+      const r = localStorage.getItem(STORE + 'stats');
+      if (r) { const o = JSON.parse(r); stats = { days: (o && o.days) || {} }; }
+    } catch (e) { stats = { days: {} }; }
+    if (!stats || !stats.days) stats = { days: {} };
+  }
+  function saveStats() {
+    try { localStorage.setItem(STORE + 'stats', JSON.stringify(stats)); } catch (e) { /* quota */ }
+  }
+  function statsRecord(correct) {
+    const k = dayKey();
+    const d = stats.days[k] || { answered: 0, correct: 0 };
+    d.answered++;
+    if (correct) d.correct++;
+    stats.days[k] = d;
+    saveStats();
+  }
+  function streakDays() {
+    let n = 0;
+    const d = new Date();
+    // 今天没答则从昨天开始算
+    if (!(stats.days[dayKey(d)] && stats.days[dayKey(d)].answered > 0)) d.setDate(d.getDate() - 1);
+    for (let i = 0; i < 3650; i++) {
+      const e = stats.days[dayKey(d)];
+      if (e && e.answered > 0) { n++; d.setDate(d.getDate() - 1); } else break;
+    }
+    return n;
   }
 
   function saveState() {
@@ -83,6 +185,14 @@ const optionsCol = $('#options-col');
   function masteredSet(listId) { return new Set(state.mastered[listId] || []); }
   function isMastered(w, listId) { return masteredSet(listId).has(w.w); }
   function isFavorite(w) { return state.favorites.includes(w.w); }
+  // 例句容错：word.ex / word.ex_zh 可能缺失；也兼容 window.EXAMPLES 表
+  function exOf(w) {
+    const ext = (window.EXAMPLES && window.EXAMPLES[w && w.w]) || {};
+    return {
+      ex: (w && w.ex) || ext.ex || '',
+      ex_zh: (w && w.ex_zh) || ext.ex_zh || ''
+    };
+  }
 
   // ---------------- 主题 / 字体 ----------------
   function applyTheme(id) {
@@ -140,15 +250,18 @@ const optionsCol = $('#options-col');
   }
 
   // ---------------- 答题核心 ----------------
-  function startRound() {
+  function startRound(specialWords) {
     round = {
       list: state.list,
       goal: state.dailyGoal,
-      remaining: state.dailyGoal,
+      remaining: specialWords && specialWords.length ? specialWords.length : state.dailyGoal,
       correctCount: 0,
       usedCorrect: [],   // 本轮答对过的词 w
       usedWrong: [],     // 本轮答错过的词 w（不再出题）
       history: [],       // 本轮答对词列表（完成页排名）
+      requeue: [],       // 答错后段重现 [{w, at}]
+      answered: 0,       // 本轮已答题数
+      special: specialWords && specialWords.length ? specialWords.slice() : null, // 专项练词表（w 数组）
       current: null,
       options: [],
       correctIdx: 0,
@@ -160,16 +273,44 @@ const optionsCol = $('#options-col');
     drawQuestion();
   }
 
+  function roundWords() {
+    if (round && round.special && round.special.length) {
+      return allWords().filter((w) => round.special.includes(w.w));
+    }
+    return effectiveWords(round.list);
+  }
+
   function pickTarget(words) {
+    const now = Date.now();
+    // 1) 答错后段重现（本轮已答过 at 题后才重新插入）
+    if (round.requeue && round.requeue.length) {
+      const i = round.requeue.findIndex((r) => round.answered >= r.at);
+      if (i >= 0) {
+        const item = round.requeue.splice(i, 1)[0];
+        const hit = words.find((x) => x.w === item.w) || allWords().find((x) => x.w === item.w);
+        if (hit) return hit;
+      }
+    }
     const pool = words.filter((w) => !round.usedCorrect.includes(w.w) && !round.usedWrong.includes(w.w));
     const src = pool.length ? pool : words.filter((w) => !round.usedCorrect.includes(w.w));
-    return src[Math.floor(Math.random() * src.length)];
+    const cand = src.length ? src : words;
+    // 2) SRS：优先 due 到期词
+    const due = cand.filter((w) => srs[w.w] && srs[w.w].due && srs[w.w].due <= now);
+    if (due.length) return due[Math.floor(Math.random() * due.length)];
+    // 3) 其次新词
+    const fresh = cand.filter((w) => !srs[w.w]);
+    if (fresh.length) return fresh[Math.floor(Math.random() * fresh.length)];
+    // 4) 其次未到期（due 最早的优先）
+    const sorted = cand.slice().sort((a, b) => ((srs[a.w] && srs[a.w].due) || 0) - ((srs[b.w] && srs[b.w].due) || 0));
+    return sorted[0] || cand[0];
   }
 
   function drawQuestion() {
     if (!round) return;
     if (round.feedback) return;
-    const words = effectiveWords(round.list);
+    if (!round.requeue) round.requeue = [];
+    if (typeof round.answered !== 'number') round.answered = 0;
+    const words = roundWords();
     if (words.length === 0) {
       stemEl.textContent = '该词表暂无词汇';
       optionsWrap.innerHTML = '';
@@ -195,24 +336,38 @@ const optionsCol = $('#options-col');
       commitQuestion(target, opts);
     }
 
-    speak(target.def);
+    // 自动朗读：释义模式读释义（v1 行为），听力模式读单词；其余模式不自动读（会泄答案）
+    if (state.mode === 'listen') speakWord(target.w);
+    else if (state.mode === 'def') speak(target.def);
     renderDot();
     saveState();
   }
 
+  // 题干内容按模式生成
+  function stemTextFor(target) {
+    if (state.mode === 'zh') return target.zh || target.w;
+    if (state.mode === 'listen') return '🔊 点击重听';
+    if (state.mode === 'rev') return target.w;
+    return target.def;
+  }
+
   function commitQuestion(target, opts) {
-    stemEl.textContent = target.def;
+    stemEl.textContent = stemTextFor(target);
+    stemEl.classList.toggle('listen-stem', state.mode === 'listen');
     stemEl.classList.remove('favorited');
     if (isFavorite(target)) stemEl.classList.add('favorited');
     stemEl.querySelector?.('.stamp')?.remove();
+    hideExplain();
 
-    optionsCol.innerHTML = opts.map((w, i) =>
-      '<button class="option" type="button" data-idx="' + i + '">' +
-      '<span class="ipa">' + (w.ipa || '') + '</span>' +
-      '<span class="word">' + w.w + '</span>' +
-      '<span class="mark"></span>' +
-      '</button>'
-    ).join('');
+    optionsCol.innerHTML = opts.map((w, i) => {
+      const label = state.mode === 'rev' ? (w.zh || w.w) : w.w;
+      const ipa = state.mode === 'rev' ? '' : (w.ipa || '');
+      return '<button class="option" type="button" data-idx="' + i + '">' +
+        '<span class="ipa">' + esc(ipa) + '</span>' +
+        '<span class="word">' + esc(label) + '</span>' +
+        '<span class="mark"></span>' +
+        '</button>';
+    }).join('');
     $$('#options-col .option').forEach((el) => {
       el.addEventListener('click', function () { selectOption(+this.dataset.idx); });
       el.addEventListener('keydown', function (ev) {
@@ -267,11 +422,45 @@ const optionsCol = $('#options-col');
     if (!state.tts || !window.speechSynthesis) return;
     try { window.speechSynthesis.cancel(); } catch (e) {}
     ttsUtt = new SpeechSynthesisUtterance(String(text));
-    ttsUtt.lang = 'en-US';
-    ttsUtt.rate = TTS_RATE;
+    ttsUtt.lang = state.ttsLang || 'en-US';
+    ttsUtt.rate = state.ttsRate || TTS_RATE;
     ttsUtt.volume = 1;
     window.speechSynthesis.speak(ttsUtt);
     ttsUtt.onend = function () { if (ttsUtt === this) ttsUtt = null; };
+  }
+
+  // 朗读单词（讲解卡按钮 / 听力模式）：不受「自动朗读」开关限制
+  function speakWord(word) {
+    if (!window.speechSynthesis) return;
+    try { window.speechSynthesis.cancel(); } catch (e) {}
+    const u = new SpeechSynthesisUtterance(String(word));
+    u.lang = state.ttsLang || 'en-US';
+    u.rate = state.ttsRate || TTS_RATE;
+    u.volume = 1;
+    window.speechSynthesis.speak(u);
+  }
+
+  // ---------------- 答后讲解卡 ----------------
+  const explainEl = () => $('#explain');
+  function hideExplain() {
+    const el = explainEl();
+    if (!el) return;
+    el.classList.remove('show');
+    el.innerHTML = '';
+  }
+  function showExplain(target) {
+    const el = explainEl();
+    if (!el) return;
+    if (!state.explain) { hideExplain(); return; }
+    const ex = exOf(target);
+    el.innerHTML =
+      '<div class="ex-line ex-zh">' + esc(target.zh || '') + '</div>' +
+      (ex.ex ? '<div class="ex-line ex-en">' + esc(ex.ex) + '</div>' : '') +
+      (ex.ex_zh ? '<div class="ex-line ex-en-zh">' + esc(ex.ex_zh) + '</div>' : '') +
+      '<button class="ex-speak" type="button" title="朗读单词">🔊 ' + esc(target.w) + '</button>';
+    el.classList.add('show');
+    const btn = el.querySelector('.ex-speak');
+    if (btn) btn.onclick = function (ev) { ev.stopPropagation(); speakWord(target.w); };
   }
 
   function selectOption(idx) {
@@ -280,22 +469,33 @@ const optionsCol = $('#options-col');
     round.selIdx = idx;
     const correct = idx === round.correctIdx;
     const target = round.current;
+    round.answered = (round.answered || 0) + 1;
 
     if (correct) {
       round.correctCount++;
       round.remaining = Math.max(0, round.remaining - 1);
-      round.usedCorrect.push(target.w);
+      if (!round.usedCorrect.includes(target.w)) round.usedCorrect.push(target.w);
+      round.usedWrong = round.usedWrong.filter((w) => w !== target.w);
       if (!state.mastered[round.list]) state.mastered[round.list] = [];
       if (!state.mastered[round.list].includes(target.w)) state.mastered[round.list].push(target.w);
       round.history.push(target.w);
     } else {
       if (!round.usedWrong.includes(target.w)) round.usedWrong.push(target.w);
+      // 本轮后段重现一次（3 题之后再插入）
+      if (!round.requeue.some((r) => r.w === target.w)) {
+        round.requeue.push({ w: target.w, at: round.answered + 3 });
+      }
     }
+    srsMark(target.w, correct);
+    statsRecord(correct);
+    playSfx(correct);
+    if (!correct && state.vibrate && navigator.vibrate) { try { navigator.vibrate(60); } catch (e) {} }
     state.round = round;
     saveState();
     applyFeedbackUI(correct);
+    showExplain(target);
 
-    const delay = correct ? 900 : 1400;
+    const delay = state.explain ? (correct ? 1400 : 2200) : (correct ? 900 : 1400);
     setTimeout(() => {
       clearFeedbackUI();
       round.feedback = false;
@@ -334,6 +534,7 @@ const optionsCol = $('#options-col');
       const m = el.querySelector('.mark');
       if (m) { m.textContent = ''; m.style.opacity = '0'; }
     });
+    hideExplain();
   }
 
   // ---------------- 完成页 ----------------
@@ -404,10 +605,120 @@ const optionsCol = $('#options-col');
     if (confettiRaf) cancelAnimationFrame(confettiRaf);
   }
 
+  // ---------------- 音效 / 雨声 / 睡眠定时 ----------------
+  let sfxCtx = null;
+  function audioCtx() {
+    if (sfxCtx) return sfxCtx;
+    const AC = window.AudioContext || window.webkitAudioContext;
+    if (!AC) return null;
+    try { sfxCtx = new AC(); } catch (e) { sfxCtx = null; }
+    return sfxCtx;
+  }
+  function tone(ctx, freq, startAt, dur, gainPeak) {
+    const osc = ctx.createOscillator();
+    const g = ctx.createGain();
+    osc.type = 'sine';
+    osc.frequency.value = freq;
+    g.gain.setValueAtTime(0, startAt);
+    g.gain.linearRampToValueAtTime(gainPeak, startAt + 0.012);
+    g.gain.exponentialRampToValueAtTime(0.0001, startAt + dur);
+    osc.connect(g).connect(ctx.destination);
+    osc.start(startAt);
+    osc.stop(startAt + dur + 0.02);
+  }
+  function playSfx(correct) {
+    if (!state.sfx) return;
+    const ctx = audioCtx();
+    if (!ctx) return;
+    try {
+      if (ctx.state === 'suspended') ctx.resume();
+      const t = ctx.currentTime;
+      if (correct) {
+        tone(ctx, 660, t, 0.12, 0.12);        // 双音上行
+        tone(ctx, 990, t + 0.1, 0.16, 0.12);
+      } else {
+        tone(ctx, 180, t, 0.28, 0.16);        // 低沉单音
+      }
+    } catch (e) { /* ignore */ }
+  }
+
+  // 雨声层：独立 WebAudio 噪声源，叠在 music 之上（不改 music.js）
+  let rainNode = null;
+  function rainSet(on) {
+    state.rain = !!on;
+    saveState();
+    if (!on) {
+      if (rainNode) {
+        try { rainNode.src.stop(); } catch (e) {}
+        try { rainNode.gain.disconnect(); } catch (e) {}
+        rainNode = null;
+      }
+      return;
+    }
+    const ctx = audioCtx();
+    if (!ctx) return;
+    try {
+      if (ctx.state === 'suspended') ctx.resume();
+      if (rainNode) return;
+      const len = ctx.sampleRate * 2;
+      const buf = ctx.createBuffer(1, len, ctx.sampleRate);
+      const data = buf.getChannelData(0);
+      for (let i = 0; i < len; i++) data[i] = Math.random() * 2 - 1;
+      const src = ctx.createBufferSource();
+      src.buffer = buf;
+      src.loop = true;
+      const lp = ctx.createBiquadFilter();
+      lp.type = 'lowpass'; lp.frequency.value = 1200;
+      const hp = ctx.createBiquadFilter();
+      hp.type = 'highpass'; hp.frequency.value = 300;
+      const g = ctx.createGain();
+      g.gain.value = 0.10;
+      src.connect(lp).connect(hp).connect(g).connect(ctx.destination);
+      src.start();
+      rainNode = { src, gain: g };
+    } catch (e) { rainNode = null; }
+  }
+
+  let sleepTimer = null;
+  let sleepFade = null;
+  function clearSleepTimer() {
+    if (sleepTimer) { clearTimeout(sleepTimer); sleepTimer = null; }
+    if (sleepFade) { clearInterval(sleepFade); sleepFade = null; }
+  }
+  function setSleepTimer(min) {
+    clearSleepTimer();
+    state.sleepMin = min || 0;
+    saveState();
+    if (!min) return;
+    sleepTimer = setTimeout(() => {
+      sleepTimer = null;
+      // 10 秒淡出后暂停音乐（同时关雨声）
+      const startVol = state.musicVol || 0.5;
+      const steps = 20;
+      let i = 0;
+      sleepFade = setInterval(() => {
+        i++;
+        const v = Math.max(0, startVol * (1 - i / steps));
+        if (music) { try { music.setVolume(v); } catch (e) {} }
+        if (i >= steps) {
+          clearInterval(sleepFade); sleepFade = null;
+          if (music) { try { music.pause(); } catch (e) {} }
+          if (state.rain) rainSet(false);
+          if (music) { try { music.setVolume(startVol); } catch (e) {} }
+          state.sleepMin = 0;
+          saveState();
+          if (state.settingsTab === 'music') renderSettings('music');
+        }
+      }, 500);
+    }, min * 60 * 1000);
+  }
+
   // ---------------- 题干收藏 ----------------
   stemEl.addEventListener('click', function () {
     if (!round || round.feedback) return;
     const target = round.current;
+    // 听力模式：点题干 = 重听
+    if (state.mode === 'listen') { speakWord(target.w); return; }
     const was = isFavorite(target);
     if (was) {
       state.favorites = state.favorites.filter((w) => w !== target.w);
@@ -438,13 +749,30 @@ const optionsCol = $('#options-col');
       ev.preventDefault(); selectOption(0);
     } else if (ev.key === 'ArrowDown' || ev.key === 'b' || ev.key === 'B' || ev.key === '2') {
       ev.preventDefault(); selectOption(1);
+    } else if (ev.key === 'f' || ev.key === 'F') {
+      ev.preventDefault(); stemEl.click();
+    } else if (ev.key === ' ' && state.mode === 'listen') {
+      ev.preventDefault();
+      if (round && round.current) speakWord(round.current.w);
     }
   });
 
   // ---------------- 初始化 ----------------
   loadState();
+  loadSrs();
+  loadStats();
   applyTheme(state.theme);
   applyFont(state.font);
+  applyStemSize(state.stemSize);
+  initAutoTheme();
+  applyAutoTheme();
+  // 首次手势时解锁音频（雨声 / 音效需要用户交互后才能出声）
+  document.addEventListener('pointerdown', function unlock() {
+    const ctx = audioCtx();
+    if (ctx && ctx.state === 'suspended') { try { ctx.resume(); } catch (e) {} }
+    if (state.rain && !rainNode) rainSet(true);
+    document.removeEventListener('pointerdown', unlock);
+  }, { once: true });
 
   // 载入页
   setTimeout(() => {
@@ -481,6 +809,7 @@ const optionsCol = $('#options-col');
     { id: 'music', label: '音乐', icon: '<path d="M12 3v10M8 21v-6M16 21v-6"/><circle cx="8" cy="21" r="2"/><circle cx="16" cy="21" r="2"/>' },
     { id: 'reading', label: '阅读', icon: '<path d="M2 4h16v16H2zM8 8l4 4M12 8l-4 4"/>' },
     { id: 'learn', label: '学习', icon: '<path d="M12 6v12M4 12h16M8 18l4-4 4 4"/>' },
+    { id: 'stats', label: '统计', icon: '<path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/>' },
     { id: 'home', label: '主页', icon: '<path d="M3 12l2-2m0 0l7-7 7 7M3 12v8a2 2 0 002 2h12a2 2 0 002-2v-8M3 12l13 13"/>' }
   ];
 
@@ -516,6 +845,7 @@ const optionsCol = $('#options-col');
     else if (tab === 'music') main.innerHTML = renderMusicPanel();
     else if (tab === 'reading') main.innerHTML = renderReadingPanel();
     else if (tab === 'learn') main.innerHTML = renderLearnPanel();
+    else if (tab === 'stats') main.innerHTML = renderStatsPanel();
     else main.innerHTML = renderLearnPanel();
     wireSettingsPanel(tab);
   }
@@ -536,8 +866,99 @@ const optionsCol = $('#options-col');
       '<label>字体</label>',
       '<select id="font-select">' + fontOpts + '</select>',
       '</div>',
+      '<div class="field">',
+      '<label>题干字号：<span id="stem-size-val">' + state.stemSize + '</span>px</label>',
+      '<input type="range" id="stem-size" min="32" max="52" step="1" value="' + state.stemSize + '">',
+      '</div>',
+      '<div class="field">',
+      '<label class="row-toggle"><input type="checkbox" id="auto-theme"' + (state.autoTheme ? ' checked' : '') + '> 跟随系统深浅色（Dark+ / Light+）</label>',
+      '</div>',
       '<p class="font-hint">更改后立即生效，刷新后保留。</p>'
     ].join('');
+  }
+
+  // ---------------- 统计页 ----------------
+  function totalMastered() {
+    let n = 0;
+    Object.keys(state.mastered || {}).forEach((k) => { n += (state.mastered[k] || []).length; });
+    return n;
+  }
+  function renderStatsPanel() {
+    const today = stats.days[dayKey()] || { answered: 0, correct: 0 };
+    let answered = 0, correct = 0;
+    Object.values(stats.days).forEach((d) => { answered += d.answered || 0; correct += d.correct || 0; });
+    const rate = today.answered ? Math.round(today.correct / today.answered * 100) : 0;
+
+    // 近 14 天柱状图
+    const days = [];
+    const now = new Date();
+    for (let i = 13; i >= 0; i--) {
+      const d = new Date(now.getFullYear(), now.getMonth(), now.getDate() - i);
+      const k = dayKey(d);
+      const e = stats.days[k] || { answered: 0, correct: 0 };
+      days.push({ k, correct: e.correct || 0, answered: e.answered || 0, label: (d.getMonth() + 1) + '/' + d.getDate() });
+    }
+    const maxV = Math.max(1, ...days.map((d) => d.correct));
+    const bars = days.map((d) =>
+      '<div class="bar-col" title="' + d.k + ' 对 ' + d.correct + ' / 答 ' + d.answered + '">' +
+      '<div class="bar-val">' + (d.correct || '') + '</div>' +
+      '<div class="bar" style="height:' + Math.round(d.correct / maxV * 100) + '%"></div>' +
+      '<div class="bar-label">' + d.label + '</div>' +
+      '</div>'
+    ).join('');
+
+    // 各词表掌握进度
+    let listBars = '';
+    lists().forEach((li) => {
+      const total = allWords().filter((w) => w.lists && w.lists.includes(li.id)).length;
+      const m = (state.mastered[li.id] || []).length;
+      const pct = total ? Math.round(m / total * 100) : 0;
+      listBars += '<div class="stat-list-row">' +
+        '<div class="stat-list-head"><span>' + esc(li.name) + '</span><span>' + m + '/' + total + ' (' + pct + '%)</span></div>' +
+        '<div class="progress-bar"><div style="width:' + pct + '%;"></div></div>' +
+        '</div>';
+    });
+
+    return [
+      '<h3>学习统计</h3>',
+      '<div class="stat-grid">',
+      '<div class="stat-card"><div class="stat-num">' + today.answered + '</div><div class="stat-label">今日答题</div></div>',
+      '<div class="stat-card"><div class="stat-num">' + today.correct + '</div><div class="stat-label">今日答对</div></div>',
+      '<div class="stat-card"><div class="stat-num">' + rate + '%</div><div class="stat-label">今日正确率</div></div>',
+      '<div class="stat-card"><div class="stat-num">' + answered + '</div><div class="stat-label">累计答题</div></div>',
+      '<div class="stat-card"><div class="stat-num">' + streakDays() + '</div><div class="stat-label">连续学习天数</div></div>',
+      '<div class="stat-card"><div class="stat-num">' + totalMastered() + '</div><div class="stat-label">已掌握总数</div></div>',
+      '</div>',
+      '<h3>近 14 天每日答对</h3>',
+      '<div class="bars">' + bars + '</div>',
+      '<h3>各词表掌握进度</h3>',
+      '<div class="stat-lists">' + listBars + '</div>'
+    ].join('');
+  }
+
+  // 题干字号 / 跟随系统主题
+  function applyStemSize(px) {
+    const v = Math.max(32, Math.min(52, +px || 44));
+    state.stemSize = v;
+    document.documentElement.style.setProperty('--stem-size', v + 'px');
+    saveState();
+  }
+  var themeMedia = null;
+  function systemThemeId() {
+    const dark = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
+    return dark ? 'dark-plus' : 'light-plus';
+  }
+  function applyAutoTheme() {
+    if (!state.autoTheme) return;
+    const want = systemThemeId();
+    if (state.theme !== want) applyTheme(want);
+  }
+  function initAutoTheme() {
+    if (!window.matchMedia) return;
+    themeMedia = window.matchMedia('(prefers-color-scheme: dark)');
+    const h = function () { applyAutoTheme(); };
+    if (themeMedia.addEventListener) themeMedia.addEventListener('change', h);
+    else if (themeMedia.addListener) themeMedia.addListener(h);
   }
 
   function renderListsPanel() {
@@ -576,6 +997,16 @@ const optionsCol = $('#options-col');
       '<label>音量</label>',
       '<input type="range" id="music-vol" min="0" max="1" step="0.05" value="' + state.musicVol + '">',
       '</div>',
+      '<div class="vol-box">',
+      '<label class="row-toggle"><input type="checkbox" id="rain-toggle"' + (state.rain ? ' checked' : '') + '> 雨声（独立叠加层，覆盖曲目默认）</label>',
+      '</div>',
+      '<div class="vol-box">',
+      '<label>睡眠定时：' + (state.sleepMin ? '<b>' + state.sleepMin + ' 分钟后淡出暂停</b>' : '未开启') + '</label>',
+      '<div class="sleep-btns">' +
+      [15, 30, 60].map((m) => '<button type="button" class="sleep-btn' + (state.sleepMin === m ? ' active' : '') + '" data-min="' + m + '">' + m + ' 分钟</button>').join('') +
+      '<button type="button" class="sleep-btn' + (state.sleepMin === 0 ? ' active' : '') + '" data-min="0">关闭</button>' +
+      '</div>',
+      '</div>',
       '<p class="music-note">音乐由 WebAudio 实时生成，无外部音频文件。切换页面不中断；刷新后不自动播放。</p>'
     ].join('');
   }
@@ -599,6 +1030,10 @@ const optionsCol = $('#options-col');
     const masteredCount = masteredSet(state.list).size;
     const pct = words.length ? Math.round(masteredCount / words.length * 100) : 0;
     const favCount = state.favorites.length;
+    const weak = weakWords(20);
+    const modeOpts = MODES.map((m) =>
+      '<option value="' + m.id + '"' + (state.mode === m.id ? ' selected' : '') + '>' + m.name + '</option>'
+    ).join('');
     return [
       '<div class="goal-box">',
       '<div class="field"><label>每日目标（3–30，左右键可调）</label></div>',
@@ -607,23 +1042,61 @@ const optionsCol = $('#options-col');
       '<div class="mastery">已掌握 <b id="mastery-x">' + masteredCount + '</b>/<b id="mastery-y">' + words.length + '</b></div>',
       '<div class="progress-bar"><div style="width:' + pct + '%;"></div></div>',
       '</div>',
+      '<div class="field">',
+      '<label>答题模式</label>',
+      '<select id="mode-select">' + modeOpts + '</select>',
+      '</div>',
+      '<div class="field">',
+      '<label>朗读语速：<span id="tts-rate-val">' + state.ttsRate.toFixed(2) + '</span></label>',
+      '<input type="range" id="tts-rate" min="0.7" max="1.2" step="0.05" value="' + state.ttsRate + '">',
+      '<label style="margin-top:10px;">口音</label>',
+      '<select id="tts-lang">' +
+      '<option value="en-US"' + (state.ttsLang === 'en-US' ? ' selected' : '') + '>美音 en-US</option>' +
+      '<option value="en-GB"' + (state.ttsLang === 'en-GB' ? ' selected' : '') + '>英音 en-GB</option>' +
+      '</select>',
+      '</div>',
+      '<div class="field">',
+      '<label class="row-toggle"><input type="checkbox" id="explain-toggle"' + (state.explain ? ' checked' : '') + '> 答后讲解卡（中文释义 + 例句 + 发音）</label>',
+      '<label class="row-toggle"><input type="checkbox" id="sfx-toggle"' + (state.sfx ? ' checked' : '') + '> 对/错音效</label>',
+      '<label class="row-toggle"><input type="checkbox" id="vibrate-toggle"' + (state.vibrate ? ' checked' : '') + '> 答错震动（60ms）</label>',
+      '<label class="row-toggle"><input type="checkbox" id="tts-toggle"' + (state.tts ? ' checked' : '') + '> 自动朗读题干</label>',
+      '</div>',
       '<button class="folder-btn" id="btn-folder"><span class="folder-icon"></span> 词库工具</button>',
       '<div class="learn-tools" id="learn-tools">',
       '<div class="tool-item" data-view="favorites">收藏的词 <span class="badge">(' + favCount + '个)</span></div>',
+      '<div class="tool-item" data-view="weak">薄弱词 Top 20 <span class="badge">(' + weak.length + '个)</span></div>',
       '<div class="tool-item" data-view="list">查看完整词表 <span class="badge">(' + words.length + '个词)</span></div>',
+      '<div class="tool-item" data-action="export-anki">导出收藏为 Anki CSV</div>',
+      '<div class="tool-item" data-action="export-json">导出全部进度 JSON</div>',
+      '<div class="tool-item" data-action="import-json">导入进度 JSON</div>',
       '<div class="tool-item danger" data-action="reset">重置本词表进度</div>',
       '<div class="tool-item danger" data-action="clear">清空本词表</div>',
       '</div>',
+      '<input type="file" id="import-file" accept=".json,application/json" style="display:none;">',
       '<div class="learn-view" id="learn-view"></div>',
-      '<label style="margin-top:18px;display:flex;align-items:center;gap:8px;cursor:pointer;">' +
-      '<input type="checkbox" id="tts-toggle"' + (state.tts ? ' checked' : '') + '> 自动朗读题干（新题自动读英文释义）</label>'
+      '<p class="kbd-help">快捷键：↑/↓ 或 1/2 选答 ・ F 收藏 ・ 空格 重听（听力模式）</p>'
     ].join('');
   }
 
   function wireSettingsPanel(tab) {
     if (tab === 'look') {
-      const ts = $('#theme-select'); if (ts) { ts.value = state.theme; ts.onchange = (e) => applyTheme(e.target.value); }
+      const ts = $('#theme-select'); if (ts) { ts.value = state.theme; ts.onchange = (e) => { state.autoTheme = false; const at = $('#auto-theme'); if (at) at.checked = false; applyTheme(e.target.value); }; }
       const fs = $('#font-select'); if (fs) { fs.value = state.font; fs.onchange = (e) => applyFont(e.target.value); }
+      const ss = $('#stem-size');
+      if (ss) {
+        ss.oninput = (e) => {
+          applyStemSize(e.target.value);
+          const v = $('#stem-size-val'); if (v) v.textContent = state.stemSize;
+        };
+      }
+      const at = $('#auto-theme');
+      if (at) {
+        at.onchange = (e) => {
+          state.autoTheme = e.target.checked;
+          saveState();
+          if (state.autoTheme) { applyAutoTheme(); renderSettings('look'); }
+        };
+      }
     }
     if (tab === 'lists') {
       $$('.list-card').forEach((card) => {
@@ -647,6 +1120,59 @@ const optionsCol = $('#options-col');
     if (tab === 'learn') wireLearnPanel();
   }
 
+  // 数据主权：导出 / 导入
+  function downloadFile(name, content, mime) {
+    try {
+      const blob = new Blob([content], { type: mime || 'text/plain;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = name;
+      document.body.appendChild(a);
+      a.click();
+      setTimeout(() => { URL.revokeObjectURL(url); a.remove(); }, 500);
+    } catch (e) { alert('导出失败：' + e.message); }
+  }
+
+  function exportAnkiCsv() {
+    const rows = [['word', 'ipa', 'zh', 'def', 'example']];
+    state.favorites.forEach((word) => {
+      const o = allWords().find((x) => x.w === word);
+      if (!o) return;
+      rows.push([o.w, o.ipa || '', o.zh || '', o.def || '', exOf(o).ex || '']);
+    });
+    const csv = rows.map((r) => r.map((c) => '"' + String(c).replace(/"/g, '""') + '"').join(',')).join('\r\n');
+    downloadFile('aorb-favorites.csv', '\ufeff' + csv, 'text/csv;charset=utf-8');
+  }
+
+  function exportProgressJson() {
+    const dump = {};
+    for (let i = 0; i < localStorage.length; i++) {
+      const k = localStorage.key(i);
+      if (k && k.indexOf(STORE) === 0) dump[k] = localStorage.getItem(k);
+    }
+    downloadFile('aorb-progress-' + dayKey() + '.json', JSON.stringify(dump, null, 2), 'application/json;charset=utf-8');
+  }
+
+  function importProgressJson(file) {
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = function () {
+      try {
+        const dump = JSON.parse(String(reader.result));
+        const keys = Object.keys(dump).filter((k) => k.indexOf(STORE) === 0);
+        if (!keys.length) { alert('文件里没有 aorb:* 数据'); return; }
+        if (!confirm('确定导入 ' + keys.length + ' 项数据吗？将覆盖当前进度。')) return;
+        keys.forEach((k) => {
+          try { localStorage.setItem(k, typeof dump[k] === 'string' ? dump[k] : JSON.stringify(dump[k])); } catch (e) {}
+        });
+        alert('导入完成，页面将重新加载');
+        location.reload();
+      } catch (e) { alert('导入失败：' + e.message); }
+    };
+    reader.readAsText(file);
+  }
+
   // 音乐面板交互
   function wireMusicPanel() {
     const vol = $('#music-vol');
@@ -664,6 +1190,16 @@ const optionsCol = $('#options-col');
         renderMusicPanelState();
       };
     }
+    const rainToggle = $('#rain-toggle');
+    if (rainToggle) {
+      rainToggle.onchange = function (e) { rainSet(e.target.checked); };
+    }
+    $$('.sleep-btn').forEach((b) => {
+      b.onclick = function () {
+        setSleepTimer(+this.dataset.min || 0);
+        renderSettings('music');
+      };
+    });
     $$('.music-list .track').forEach((li) => {
       li.onclick = function () {
         const i = +this.dataset.i;
@@ -763,6 +1299,32 @@ const optionsCol = $('#options-col');
       tts.checked = state.tts;
       tts.onchange = (e) => { state.tts = e.target.checked; saveState(); };
     }
+    const explainT = $('#explain-toggle');
+    if (explainT) { explainT.checked = state.explain; explainT.onchange = (e) => { state.explain = e.target.checked; saveState(); }; }
+    const sfxT = $('#sfx-toggle');
+    if (sfxT) { sfxT.checked = state.sfx; sfxT.onchange = (e) => { state.sfx = e.target.checked; saveState(); if (state.sfx) playSfx(true); }; }
+    const vibT = $('#vibrate-toggle');
+    if (vibT) { vibT.checked = state.vibrate; vibT.onchange = (e) => { state.vibrate = e.target.checked; saveState(); }; }
+    const modeSel = $('#mode-select');
+    if (modeSel) {
+      modeSel.value = state.mode;
+      modeSel.onchange = (e) => {
+        state.mode = e.target.value;
+        saveState();
+        if (round && !round.feedback) drawQuestion();
+      };
+    }
+    const rateSlider = $('#tts-rate');
+    if (rateSlider) {
+      rateSlider.value = state.ttsRate;
+      rateSlider.oninput = (e) => {
+        state.ttsRate = +e.target.value;
+        const v = $('#tts-rate-val'); if (v) v.textContent = state.ttsRate.toFixed(2);
+        saveState();
+      };
+    }
+    const langSel = $('#tts-lang');
+    if (langSel) { langSel.value = state.ttsLang; langSel.onchange = (e) => { state.ttsLang = e.target.value; saveState(); }; }
     $('#btn-folder').onclick = function () {
       const tools = $('#learn-tools');
       tools.style.display = tools.style.display === 'none' ? '' : 'none';
@@ -772,7 +1334,14 @@ const optionsCol = $('#options-col');
         const view = this.dataset.view;
         const action = this.dataset.action;
         if (view === 'favorites') renderLearnView('favorites');
+        else if (view === 'weak') renderLearnView('weak');
         else if (view === 'list') renderLearnView('list');
+        else if (action === 'export-anki') exportAnkiCsv();
+        else if (action === 'export-json') exportProgressJson();
+        else if (action === 'import-json') {
+          const fi = $('#import-file');
+          if (fi) { fi.value = ''; fi.click(); }
+        }
         else if (action === 'reset') {
           if (confirm('重置「' + state.list + '」的已掌握进度吗？')) {
             state.mastered[state.list] = [];
@@ -790,6 +1359,8 @@ const optionsCol = $('#options-col');
       };
     });
     updateLearnMastery();
+    const fi = $('#import-file');
+    if (fi) fi.onchange = function () { importProgressJson(this.files && this.files[0]); };
   }
 
   function updateLearnMastery() {
@@ -855,10 +1426,43 @@ const optionsCol = $('#options-col');
         '<p class="font-hint">共 ' + words.length + ' 个词；已掌握标记显示累计答对去重数。</p></div>'
       ].join('');
     }
+    if (view === 'weak') {
+      const ws = weakWords(20);
+      let rows = '';
+      ws.forEach((word, i) => {
+        const o = allWords().find((x) => x.w === word) || { w: word, ipa: '', zh: '', def: '' };
+        const r = srs[word] || {};
+        rows += '<tr>' +
+          '<td>' + (i + 1) + '</td>' +
+          '<td><span class="word" style="color:var(--word);font-weight:700">' + esc(o.w) + '</span></td>' +
+          '<td class="ipa">' + esc(o.ipa || '') + '</td>' +
+          '<td class="zh" data-w="' + esc(o.w) + '">' + esc(o.zh || '') + '</td>' +
+          '<td>错 ' + (r.wrong || 0) + ' / 答 ' + (r.seen || 0) + '</td>' +
+          '</tr>';
+      });
+      return '<div class="learn-view">' +
+        (ws.length ? '<button class="btn-primary" id="btn-weak-practice">开始薄弱词专项练（' + ws.length + ' 词一轮）</button>' : '') +
+        '<table class="full"><thead><tr><th>#</th><th>单词</th><th>音标</th><th>中文释义</th><th>错/答</th></tr></thead><tbody>' +
+        rows + '</tbody></table>' +
+        (ws.length ? '' : '<p class="empty-msg">暂无薄弱词（答错过的词会出现在这里）</p>') + '</div>';
+    }
     return '<p class="empty-msg">未知视图</p>';
   }
 
   function wireLearnView(view) {
+    if (view === 'weak') {
+      $$('#learn-view .zh').forEach((td) => { td.onclick = function () { td.classList.toggle('show'); }; });
+      const btn = $('#btn-weak-practice');
+      if (btn) {
+        btn.onclick = function () {
+          const ws = weakWords(20);
+          if (!ws.length) return;
+          shell.scrollTo({ top: 0, behavior: 'smooth' });
+          startRound(ws);
+        };
+      }
+      return;
+    }
     if (view === 'favorites') {
       $$('#learn-view .star').forEach((td) => {
         td.onclick = function () {
@@ -963,6 +1567,6 @@ const optionsCol = $('#options-col');
   renderSettings(state.settingsTab === 'home' ? 'learn' : (state.settingsTab || 'learn'));
 
   // 暴露供调试
-  window.__AORB = { state, startRound, drawQuestion, applyTheme, applyFont, music };
+  window.__AORB = { state, startRound, drawQuestion, applyTheme, applyFont, music, srs: () => srs, stats: () => stats, weakWords };
 
 })();
