@@ -960,3 +960,227 @@ button:disabled { opacity: 0.55; cursor: not-allowed; }
   .spell-box { flex-direction: column; }
   #spell-submit { padding: 12px 18px; }
 }
+
+/* ===================== v2.3 特效包 ===================== */
+
+/* Noise：全站极淡胶片颗粒（跟随特效开关） */
+#fx-noise {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  z-index: 44;
+  opacity: 0.03;
+  mix-blend-mode: screen;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='140' height='140'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.85' numOctaves='3' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='140' height='140' filter='url(%23n)'/%3E%3C/svg%3E");
+  background-size: 140px 140px;
+}
+
+/* Click Spark 火花 overlay */
+#fx-canvas {
+  position: fixed;
+  inset: 0;
+  width: 100vw;
+  height: 100vh;
+  pointer-events: none;
+  z-index: 45;
+}
+
+/* 总开关关闭时：全部退化回原样 */
+html.fx-off #fx-canvas,
+html.fx-off #fx-noise,
+html.fx-off #aurora { display: none; }
+html.fx-off .option::before,
+html.fx-off .option::after,
+html.fx-off #combo.shiny::after,
+html.fx-off #stem.stem-shiny::after,
+html.fx-off .btn-done.star-border::before { display: none; }
+html.fx-off .fx-stagger { animation: none; }
+
+/* Spotlight + Glare 选项 */
+.option { overflow: hidden; }
+.option > * { position: relative; z-index: 1; }
+.option::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  pointer-events: none;
+  z-index: 0;
+  background: radial-gradient(190px circle at var(--mx, 50%) var(--my, 50%), var(--accent-soft), transparent 68%);
+  opacity: 0;
+  transition: opacity 0.18s ease;
+}
+.option.spot::before,
+.option:active::before { opacity: 1; }
+.option.correct::before,
+.option.wrong::before,
+.option.reveal::before,
+.option.correct::after,
+.option.wrong::after,
+.option.reveal::after { display: none; }
+.option::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  pointer-events: none;
+  z-index: 0;
+  opacity: 0;
+  background-image: linear-gradient(105deg, transparent 38%, rgba(255, 255, 255, 0.13) 50%, transparent 62%);
+  background-size: 240% 100%;
+  background-repeat: no-repeat;
+  background-position: 170% 0;
+  transition: opacity 0.2s ease;
+}
+.option.spot::after {
+  opacity: 1;
+  animation: fxGlare 1.1s ease-out;
+}
+@keyframes fxGlare {
+  from { background-position: 170% 0; }
+  to { background-position: -70% 0; }
+}
+
+/* 答错的灰色小震 */
+@keyframes fxShake {
+  0%, 100% { transform: translateX(0); }
+  25% { transform: translateX(-4px); }
+  75% { transform: translateX(4px); }
+}
+.option.wrong.shake { animation: fxShake 0.28s ease-in-out; }
+
+/* Shiny Text：连对流光 */
+#combo.shiny::after {
+  content: '';
+  position: absolute;
+  inset: -3px 0;
+  border-radius: 6px;
+  pointer-events: none;
+  background-image: linear-gradient(100deg, transparent 42%, rgba(255, 255, 255, 0.32) 50%, transparent 58%);
+  background-size: 70% 100%;
+  background-repeat: no-repeat;
+  background-position: -70% 0;
+  -webkit-mask-image: linear-gradient(90deg, transparent, #000 30%, #000 70%, transparent);
+  mask-image: linear-gradient(90deg, transparent, #000 30%, #000 70%, transparent);
+  mix-blend-mode: screen;
+  animation: fxSweep 1.7s linear infinite;
+}
+@keyframes fxSweep {
+  from { background-position: -70% 0; }
+  to { background-position: 170% 0; }
+}
+/* 连对 ≥10：题干文字本身走流光渐变（listen 模式含 emoji，排除在外） */
+#stem.stem-shiny:not(.listen-stem) {
+  background-image: linear-gradient(100deg, var(--text) 0%, var(--text) 34%, var(--accent) 44%, var(--text) 54%, var(--text) 100%);
+  background-size: 300% 100%;
+  -webkit-background-clip: text;
+  background-clip: text;
+  -webkit-text-fill-color: transparent;
+  color: transparent;
+  animation: fxShineText 3.4s linear infinite;
+}
+@keyframes fxShineText {
+  from { background-position: 130% 0; }
+  to { background-position: -130% 0; }
+}
+
+/* Magnet 磁吸按钮（桌面端 hover，移动端不启用） */
+#fab-row button {
+  transition: transform 0.22s cubic-bezier(0.34, 1.56, 0.64, 1), background 0.2s, border-color 0.2s;
+  will-change: transform;
+}
+
+/* Star Border：Done 按钮边星光巡游 */
+@property --star-a {
+  syntax: '<angle>';
+  initial-value: 0deg;
+  inherits: false;
+}
+.btn-done.star-border { position: relative; }
+.btn-done.star-border::before {
+  content: '';
+  position: absolute;
+  inset: -3px;
+  border-radius: 15px;
+  padding: 3px;
+  pointer-events: none;
+  background: conic-gradient(from var(--star-a), transparent 0 46%, var(--accent) 66%, #ffffff 78%, transparent 92% 100%);
+  -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+  -webkit-mask-composite: xor;
+  mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+  mask-composite: exclude;
+  animation: starSpin 2.4s linear infinite;
+}
+@keyframes starSpin { to { --star-a: 360deg; } }
+
+/* Animated List：行 staggered 淡入上移 */
+@keyframes fxFadeUp {
+  from { opacity: 0; transform: translateY(8px); }
+  to { opacity: 1; transform: none; }
+}
+.fx-stagger { animation: fxFadeUp 0.34s cubic-bezier(0.22, 1, 0.36, 1) both; }
+
+/* Aurora 背景极光（默认关，仅答题页顶部） */
+#aurora {
+  position: absolute;
+  inset: 0 0 auto 0;
+  height: 46vh;
+  overflow: hidden;
+  pointer-events: none;
+  z-index: 0;
+  opacity: 0;
+  transition: opacity 0.7s ease;
+  -webkit-mask-image: linear-gradient(#000 0, #000 52%, transparent 100%);
+  mask-image: linear-gradient(#000 0, #000 52%, transparent 100%);
+}
+html.aurora-on #aurora { opacity: 1; }
+#aurora i {
+  position: absolute;
+  top: -14vh;
+  width: 72vw;
+  height: 58vh;
+  border-radius: 50%;
+  filter: blur(64px);
+  opacity: 0.34;
+  background: radial-gradient(circle at 50% 50%, var(--accent) 0%, transparent 68%);
+}
+#aurora i:nth-child(1) { left: -12vw; animation: auroraDrift 19s ease-in-out infinite alternate; }
+#aurora i:nth-child(2) {
+  right: -14vw;
+  opacity: 0.26;
+  background: radial-gradient(circle at 50% 50%, var(--word) 0%, transparent 68%);
+  animation: auroraDrift 26s ease-in-out infinite alternate-reverse;
+}
+@keyframes auroraDrift {
+  from { transform: translate3d(-5%, 0, 0) scale(1); }
+  to { transform: translate3d(9%, 7%, 0) scale(1.16); }
+}
+
+/* Elastic Slider：滑杆拇指弹性放大 */
+input[type=range]::-webkit-slider-thumb {
+  transition: transform 0.34s cubic-bezier(0.34, 1.56, 0.64, 1), box-shadow 0.2s ease;
+}
+input[type=range]:active::-webkit-slider-thumb {
+  transform: scale(1.38);
+  box-shadow: 0 0 0 6px var(--accent-soft);
+}
+
+/* 外观页新开关的说明行 */
+.fx-hint { margin-top: 10px; font-size: 0.8rem; color: var(--text-muted); line-height: 1.5; }
+
+@media (prefers-reduced-motion: reduce) {
+  #combo.shiny::after,
+  #stem.stem-shiny::after,
+  .btn-done.star-border::before,
+  #aurora i,
+  .fx-stagger,
+  .option.spot::after { animation: none !important; }
+}
+
+/* 0.2.3 图标栏：细线图标、无标签、左侧竖线选中态（参考原站） */
+.iconbar { gap: 6px; }
+.iconbtn { width: 48px; height: 48px; padding: 0; justify-content: center; background: transparent; border-radius: 10px; position: relative; color: var(--text-muted); }
+.iconbtn svg { width: 23px; height: 23px; stroke-width: 1.5; }
+.iconbtn:hover { color: var(--text); background: var(--option-bg); }
+.iconbtn.active { background: transparent; color: var(--text); }
+.iconbtn.active::before { content: ''; position: absolute; left: -8px; top: 10px; bottom: 10px; width: 3px; border-radius: 3px; background: var(--text); }
