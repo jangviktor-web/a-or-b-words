@@ -72,6 +72,8 @@ const optionsCol = $('#options-col');
     sleepMin: 0,          // 睡眠定时（分钟，0=关）
     combo: 0,             // v2.2 当前连对
     maxCombo: 0,          // v2.2 最高连对（成就用）
+    fx: true,             // v2.3 特效总开关（火花/流光/磁吸/噪点）
+    aurora: false,        // v2.3 背景极光（默认关）
     round: null
   };
 
@@ -87,6 +89,12 @@ const optionsCol = $('#options-col');
   let confettiRaf = null;
   let waveformRaf = null;
   let confettiParticles = [];
+
+  // ---- v2.3 特效状态（放在 init 之前，避免 TDZ） ----
+  let fxBursts = [];        // 活动火花
+  let sparkRaf = null;
+  let fxSparkCount = 0;     // 火花迸发计数（自检用）
+  const reducedMotion = !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
 
   function loadState() {
     try {
@@ -316,6 +324,155 @@ const optionsCol = $('#options-col');
     if (!comboEl) return;
     const c = state.combo || 0;
     comboEl.textContent = c >= 3 ? '🔥x' + c : '';
+    // v2.3：连对流光（≥3 连对文字流光；≥10 题干也加微流光）
+    comboEl.classList.toggle('shiny', c >= 3 && fxOn());
+    if (stemEl) stemEl.classList.toggle('stem-shiny', c >= 10 && fxOn());
+  }
+
+  // ---------------- v2.3 特效核心 ----------------
+  function fxOn() { return !!state.fx && !reducedMotion; }
+  function auroraOn() { return !!state.aurora && fxOn(); }
+
+  function applyFx() {
+    var root = document.documentElement;
+    root.classList.toggle('fx-off', !fxOn());
+    root.classList.toggle('aurora-on', auroraOn());
+    if (!fxOn()) stopSparks();
+    var done = $('#complete-done');
+    if (done) done.classList.toggle('star-border', fxOn());
+    renderCombo();
+  }
+
+  function fxCanvas() {
+    var cv = $('#fx-canvas');
+    if (!cv) return null;
+    var w = window.innerWidth, h = window.innerHeight;
+    if (cv.width !== w || cv.height !== h) { cv.width = w; cv.height = h; }
+    return cv;
+  }
+
+  // Click Spark：14 条短线从点击处飙出（≤700ms）
+  function spawnSparks(x, y) {
+    if (!fxOn()) return;
+    var cv = fxCanvas();
+    if (!cv) return;
+    var accent = getComputedStyle(document.documentElement).getPropertyValue('--accent').trim() || '#3b82f6';
+    var lines = [];
+    for (var i = 0; i < 14; i++) {
+      lines.push({ a: (Math.PI * 2 / 14) * i + (Math.random() - 0.5) * 0.4, v: 24 + Math.random() * 34, len: 5 + Math.random() * 7 });
+    }
+    fxBursts.push({ x: x, y: y, t0: performance.now(), color: accent, lines: lines });
+    fxSparkCount++;
+    if (!sparkRaf) sparkRaf = requestAnimationFrame(drawSparks);
+  }
+
+  function drawSparks(now) {
+    var cv = fxCanvas();
+    if (!cv) { sparkRaf = null; return; }
+    var ctx = cv.getContext('2d');
+    var DUR = 620;
+    ctx.clearRect(0, 0, cv.width, cv.height);
+    fxBursts = fxBursts.filter(function (b) { return now - b.t0 < DUR; });
+    fxBursts.forEach(function (b) {
+      var t = (now - b.t0) / DUR;
+      var ease = 1 - Math.pow(1 - t, 3);
+      ctx.strokeStyle = b.color;
+      ctx.lineWidth = 2;
+      ctx.lineCap = 'round';
+      ctx.globalAlpha = 1 - t;
+      b.lines.forEach(function (l) {
+        var d1 = ease * l.v, d2 = d1 + l.len;
+        ctx.beginPath();
+        ctx.moveTo(b.x + Math.cos(l.a) * d1, b.y + Math.sin(l.a) * d1);
+        ctx.lineTo(b.x + Math.cos(l.a) * d2, b.y + Math.sin(l.a) * d2);
+        ctx.stroke();
+      });
+    });
+    ctx.globalAlpha = 1;
+    if (fxBursts.length) sparkRaf = requestAnimationFrame(drawSparks);
+    else { sparkRaf = null; ctx.clearRect(0, 0, cv.width, cv.height); }
+  }
+
+  function stopSparks() {
+    fxBursts = [];
+    if (sparkRaf) { cancelAnimationFrame(sparkRaf); sparkRaf = null; }
+    var cv = $('#fx-canvas');
+    if (cv) { var c = cv.getContext('2d'); c.clearRect(0, 0, cv.width, cv.height); }
+  }
+
+  function sparkAtSelected() {
+    if (!fxOn()) return;
+    var el = state.mode === 'spell'
+      ? $('#spell-input')
+      : document.querySelectorAll('#options-col .option')[round.selIdx];
+    var r = el ? el.getBoundingClientRect() : null;
+    if (!r) { spawnSparks(window.innerWidth / 2, window.innerHeight / 2); return; }
+    spawnSparks(r.left + r.width / 2, r.top + r.height / 2);
+  }
+
+  // Animated List：行 staggered 淡入（每行 30ms，上限 20 行）
+  function applyStagger(sel) {
+    if (!fxOn()) return;
+    var rows = $$(sel).slice(0, 20);
+    rows.forEach(function (r, i) {
+      r.classList.add('fx-stagger');
+      r.style.animationDelay = (i * 30) + 'ms';
+    });
+  }
+
+  // Count Up：统计数字 0 → 目标值（600ms ease-out）+ 柱子生长
+  function animateStatsNumbers() {
+    $$('#settings-main .stat-num').forEach(function (el) {
+      var m = /^(\d+)(%?)$/.exec(el.textContent.trim());
+      if (!m) return;
+      var target = +m[1], suf = m[2];
+      if (!fxOn()) { el.textContent = target + suf; return; }
+      var t0 = performance.now(), DUR = 600;
+      el.textContent = '0' + suf;
+      requestAnimationFrame(function step(now) {
+        var p = Math.min(1, (now - t0) / DUR);
+        var e = 1 - Math.pow(1 - p, 3);
+        el.textContent = (p < 1 ? Math.round(target * e) : target) + suf;
+        if (p < 1) requestAnimationFrame(step);
+      });
+    });
+    $$('#settings-main .bars .bar').forEach(function (b) {
+      var h = b.dataset.h;
+      if (!h) return;
+      b.style.transition = 'none';
+      b.style.height = '0%';
+      requestAnimationFrame(function () { b.style.transition = ''; b.style.height = h; });
+    });
+    $$('#settings-main .progress-bar > div').forEach(function (b) {
+      var w = b.style.width;
+      if (!w) return;
+      b.style.transition = 'none';
+      b.style.width = '0%';
+      requestAnimationFrame(function () { b.style.transition = ''; b.style.width = w; });
+    });
+  }
+
+  // Magnet：桌面端悬浮按钮指针靠近时磁吸偏移（≤6px）
+  function initMagnet() {
+    var btns = [$('#fab-stats'), $('#fab-settings')].filter(Boolean);
+    if (!btns.length) return;
+    if (window.matchMedia && window.matchMedia('(hover: none)').matches) return; // 移动端禁用
+    window.addEventListener('pointermove', function (ev) {
+      if (!fxOn()) return;
+      btns.forEach(function (b) {
+        var r = b.getBoundingClientRect();
+        var dx = ev.clientX - (r.left + r.width / 2);
+        var dy = ev.clientY - (r.top + r.height / 2);
+        var d = Math.sqrt(dx * dx + dy * dy);
+        var RANGE = 120;
+        if (d < RANGE && d > 0.5) {
+          var k = (1 - d / RANGE) * 6 / d;
+          b.style.transform = 'translate(' + (dx * k).toFixed(2) + 'px,' + (dy * k).toFixed(2) + 'px)';
+        } else if (b.style.transform) {
+          b.style.transform = '';
+        }
+      });
+    }, { passive: true });
   }
 
   // ---------------- 统计（aorb:stats） ----------------
@@ -603,6 +760,16 @@ const optionsCol = $('#options-col');
       el.addEventListener('keydown', function (ev) {
         if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); selectOption(+this.dataset.idx); }
       });
+      // v2.3：Spotlight（聚光灯跟随指针）+ Glare（扫光）
+      el.addEventListener('pointermove', function (ev) {
+        if (!fxOn()) return;
+        var r = this.getBoundingClientRect();
+        if (!r.width || !r.height) return;
+        this.style.setProperty('--mx', (((ev.clientX - r.left) / r.width) * 100).toFixed(1) + '%');
+        this.style.setProperty('--my', (((ev.clientY - r.top) / r.height) * 100).toFixed(1) + '%');
+        this.classList.add('spot');
+      });
+      el.addEventListener('pointerleave', function () { this.classList.remove('spot'); });
     });
     // 进入动画
     $$('#options-col .option').forEach((el, i) => {
@@ -742,6 +909,8 @@ const optionsCol = $('#options-col');
     srsMark(target.w, correct);
     statsRecord(correct);
     playSfx(correct);
+    // v2.3：答对 → Click Spark（在选项处迸发 14 条短线）
+    if (correct) sparkAtSelected();
     if (!correct && state.vibrate && navigator.vibrate) { try { navigator.vibrate(60); } catch (e) {} }
     // v2.2：连对计数 + 成就检查
     state.combo = correct ? (state.combo || 0) + 1 : 0;
@@ -781,6 +950,11 @@ const optionsCol = $('#options-col');
     const ans = btns[round.correctIdx];
     if (sel) {
       sel.classList.add(correct ? 'correct' : 'wrong');
+      // v2.3：答错无火花，改用灰色小震
+      if (!correct && fxOn()) {
+        sel.classList.add('shake');
+        setTimeout(function () { sel.classList.remove('shake'); }, 320);
+      }
       sel.querySelector('.mark').textContent = correct ? '✓' : '✕';
       sel.querySelector('.mark').style.color = correct ? 'var(--mark-ok)' : 'var(--mark-no)';
       sel.querySelector('.mark').style.opacity = '1';
@@ -1136,6 +1310,9 @@ const optionsCol = $('#options-col');
   applyTheme(state.theme);
   applyFont(state.font);
   applyStemSize(state.stemSize);
+  applyFx();
+  initMagnet();
+  window.addEventListener('resize', function () { if (fxOn()) fxCanvas(); });
   initAutoTheme();
   applyAutoTheme();
   // 首次手势时解锁音频（雨声 / 音效需要用户交互后才能出声）
@@ -1176,13 +1353,13 @@ const optionsCol = $('#options-col');
 
   // ---------------- 设置页 ----------------
   const ICON_TABS = [
-    { id: 'look', label: '外观', icon: '<circle cx="12" cy="12" r="10"/><path d="M12 8v4M12 16v4M8 12h4M16 12h4"/>' },
-    { id: 'lists', label: '词表', icon: '<rect x="2" y="4" width="20" height="16" rx="2"/><path d="M6 8h8M6 12h6"/>' },
-    { id: 'music', label: '音乐', icon: '<path d="M12 3v10M8 21v-6M16 21v-6"/><circle cx="8" cy="21" r="2"/><circle cx="16" cy="21" r="2"/>' },
-    { id: 'reading', label: '阅读', icon: '<path d="M2 4h16v16H2zM8 8l4 4M12 8l-4 4"/>' },
-    { id: 'learn', label: '学习', icon: '<path d="M12 6v12M4 12h16M8 18l4-4 4 4"/>' },
-    { id: 'stats', label: '统计', icon: '<path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/>' },
-    { id: 'home', label: '主页', icon: '<path d="M3 12l2-2m0 0l7-7 7 7M3 12v8a2 2 0 002 2h12a2 2 0 002-2v-8M3 12l13 13"/>' }
+    { id: 'look', label: '外观', icon: '<path d="M12 21a9 9 0 1 1 9-9c0 2-1.5 3-3.5 3H15a2.5 2.5 0 0 0-1.8 4.2c.4.6.2 1.8-1.2 1.8Z"/><circle cx="7.5" cy="10.5" r="1" fill="currentColor" stroke="none"/><circle cx="12" cy="7.5" r="1" fill="currentColor" stroke="none"/><circle cx="16.5" cy="10.5" r="1" fill="currentColor" stroke="none"/>' },
+    { id: 'lists', label: '词表', icon: '<path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20V4H6.5A2.5 2.5 0 0 0 4 6.5v13Z"/><path d="M4 19.5A2.5 2.5 0 0 0 6.5 22H20v-5"/>' },
+    { id: 'music', label: '音乐', icon: '<path d="M4 10v4M8 7v10M12 5v14M16 8v8M20 11v2"/>' },
+    { id: 'reading', label: '阅读', icon: '<path d="M2 4h6a4 4 0 0 1 4 4v12a3 3 0 0 0-3-3H2z"/><path d="M22 4h-6a4 4 0 0 0-4 4v12a3 3 0 0 1 3-3h7z"/>' },
+    { id: 'learn', label: '学习', icon: '<circle cx="12" cy="8" r="4"/><path d="M4 21c0-4 3.6-6 8-6s8 2 8 6"/>' },
+    { id: 'stats', label: '统计', icon: '<path d="M5 20v-6M12 20V6M19 20v-9"/>' },
+    { id: 'home', label: '主页', icon: '<path d="M3 10.5 12 3l9 7.5"/><path d="M5 9.5V21h14V9.5"/><path d="M9.5 21v-6h5v6"/>' }
   ];
 
   function renderIconBar() {
@@ -1190,7 +1367,7 @@ const optionsCol = $('#options-col');
     if (!bar) return;
     bar.innerHTML = ICON_TABS.map((tb) =>
       '<button class="iconbtn' + (state.settingsTab === tb.id ? ' active' : '') + '" data-tab="' + tb.id + '" title="' + tb.label + '">' +
-      '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">' + tb.icon + '</svg><span>' + tb.label + '</span>' +
+      '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">' + tb.icon + '</svg>' +
       '</button>'
     ).join('');
     $$('#iconbar .iconbtn').forEach((b) => {
@@ -1220,6 +1397,7 @@ const optionsCol = $('#options-col');
     else if (tab === 'stats') main.innerHTML = renderStatsPanel();
     else main.innerHTML = renderLearnPanel();
     wireSettingsPanel(tab);
+    if (tab === 'stats') animateStatsNumbers();
   }
 
   function renderLookPanel() {
@@ -1244,6 +1422,12 @@ const optionsCol = $('#options-col');
       '</div>',
       '<div class="field">',
       '<label class="row-toggle"><input type="checkbox" id="auto-theme"' + (state.autoTheme ? ' checked' : '') + '> 跟随系统深浅色（Dark+ / Light+）</label>',
+      '</div>',
+      // v2.3：特效开关 + 背景极光开关
+      '<div class="field">',
+      '<label class="row-toggle"><input type="checkbox" id="fx-toggle"' + (state.fx ? ' checked' : '') + '> 视觉特效（答对火花 / 连对流光 / 聚光灯 / 磁吸 / 噪点）</label>',
+      '<label class="row-toggle"><input type="checkbox" id="aurora-toggle"' + (state.aurora ? ' checked' : '') + '> 背景极光（答题页顶部光带）</label>',
+      '<p class="fx-hint">特效只是点缀，关掉后界面回到素净状态；系统开启「减少动画」时会自动全关。</p>',
       '</div>',
       '<p class="font-hint">更改后立即生效，刷新后保留。</p>'
     ].join('');
@@ -1274,7 +1458,7 @@ const optionsCol = $('#options-col');
     const bars = days.map((d) =>
       '<div class="bar-col" title="' + d.k + ' 对 ' + d.correct + ' / 答 ' + d.answered + '">' +
       '<div class="bar-val">' + (d.correct || '') + '</div>' +
-      '<div class="bar" style="height:' + Math.round(d.correct / maxV * 100) + '%"></div>' +
+      '<div class="bar" data-h="' + Math.round(d.correct / maxV * 100) + '%" style="height:' + Math.round(d.correct / maxV * 100) + '%"></div>' +
       '<div class="bar-label">' + d.label + '</div>' +
       '</div>'
     ).join('');
@@ -1518,6 +1702,7 @@ const optionsCol = $('#options-col');
         };
       });
     });
+    applyStagger('#dict-results .dict-item');
   }
 
   function wireSettingsPanel(tab) {
@@ -1537,6 +1722,23 @@ const optionsCol = $('#options-col');
           state.autoTheme = e.target.checked;
           saveState();
           if (state.autoTheme) { applyAutoTheme(); renderSettings('look'); }
+        };
+      }
+      // v2.3：特效总开关 + 背景极光开关
+      const fxt = $('#fx-toggle');
+      if (fxt) {
+        fxt.onchange = (e) => {
+          state.fx = e.target.checked;
+          saveState();
+          applyFx();
+        };
+      }
+      const aur = $('#aurora-toggle');
+      if (aur) {
+        aur.onchange = (e) => {
+          state.aurora = e.target.checked;
+          saveState();
+          applyFx();
         };
       }
     }
@@ -1826,6 +2028,7 @@ const optionsCol = $('#options-col');
       renderSettings('learn');
     };
     wireLearnView(view);
+    applyStagger('#learn-view tbody tr');
   }
 
   function learnViewContent(view) {
@@ -2011,6 +2214,6 @@ const optionsCol = $('#options-col');
   renderSettings(state.settingsTab === 'home' ? 'learn' : (state.settingsTab || 'learn'));
 
   // 暴露供调试
-  window.__AORB = { state, startRound, drawQuestion, applyTheme, applyFont, music, srs: () => srs, stats: () => stats, weakWords, dueWords, clozeFor, pickDistractor, ACHIEVEMENTS, achievements: () => achievements, checkAchievements, makeScoreCard, renderDictResults, submitSpell };
+  window.__AORB = { state, startRound, drawQuestion, applyTheme, applyFont, music, srs: () => srs, stats: () => stats, weakWords, dueWords, clozeFor, pickDistractor, ACHIEVEMENTS, achievements: () => achievements, checkAchievements, makeScoreCard, renderDictResults, submitSpell, applyFx, spawnSparks, fx: () => ({ sparks: fxSparkCount, bursts: fxBursts.length, on: fxOn(), aurora: auroraOn() }) };
 
 })();
