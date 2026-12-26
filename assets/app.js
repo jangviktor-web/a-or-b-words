@@ -11,7 +11,9 @@
     { id: 'def', name: '释义模式（英文释义 → 选词）' },
     { id: 'zh', name: '中文模式（中文释义 → 选词）' },
     { id: 'listen', name: '听力模式（听音 → 选词）' },
-    { id: 'rev', name: '反向模式（英文词 → 选中文）' }
+    { id: 'rev', name: '反向模式（英文词 → 选中文）' },
+    { id: 'cloze', name: '例句填空（例句挖空 → 选词）' },
+    { id: 'spell', name: '拼写模式（中文释义 → 拼写）' }
   ];
 
   const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -36,6 +38,10 @@ const optionsCol = $('#options-col');
   const quizHintEl = $('#quiz-hint');
   const settingsHintEl = $('#settings-hint');
   const completeEl = $('#complete');
+  const stemSubEl = $('#stem-sub');
+  const dueBannerEl = $('#due-banner');
+  const toastEl = $('#toast');
+  const comboEl = $('#combo');
 
   // ---------------- 状态 ----------------
   let state = {
@@ -64,12 +70,15 @@ const optionsCol = $('#options-col');
     autoTheme: false,     // 跟随系统深浅色
     rain: false,          // 雨声层
     sleepMin: 0,          // 睡眠定时（分钟，0=关）
+    combo: 0,             // v2.2 当前连对
+    maxCombo: 0,          // v2.2 最高连对（成就用）
     round: null
   };
 
   // v2：SRS 与统计单独存 localStorage（aorb:srs / aorb:stats）
   let srs = {};              // word -> {box, due, wrong, seen}
   let stats = { days: {} };  // 'YYYY-MM-DD' -> {answered, correct}
+  let achievements = {};     // v2.2 aorb:achievements -> {id: 'YYYY-MM-DD'}
 
   let round = null; // 当前轮次快照（指向 state.round）
   let ttsUtt = null;
@@ -98,6 +107,8 @@ const optionsCol = $('#options-col');
     if (typeof state.autoTheme !== 'boolean') state.autoTheme = false;
     if (typeof state.rain !== 'boolean') state.rain = false;
     if (typeof state.sleepMin !== 'number') state.sleepMin = 0;
+    if (typeof state.combo !== 'number' || state.combo < 0) state.combo = 0;
+    if (typeof state.maxCombo !== 'number' || state.maxCombo < 0) state.maxCombo = 0;
     round = state.round || null;
     if (round) { if (!round.requeue) round.requeue = []; if (typeof round.answered !== 'number') round.answered = 0; }
   }
@@ -131,6 +142,180 @@ const optionsCol = $('#options-col');
       .filter((w) => srs[w] && srs[w].wrong > 0)
       .sort((a, b) => (srs[b].wrong - srs[a].wrong) || (srs[b].seen - srs[a].seen))
       .slice(0, n || 20);
+  }
+
+  // ---------------- v2.2 今日待复习 ----------------
+  function dueWords() {
+    const now = Date.now();
+    return Object.keys(srs)
+      .filter((w) => srs[w] && srs[w].due && srs[w].due <= now && (srs[w].box || 0) < 5)
+      .filter((w) => allWords().some((x) => x.w === w));
+  }
+  function renderDueBanner() {
+    if (!dueBannerEl) return;
+    const n = dueWords().length;
+    if (n > 0) {
+      dueBannerEl.textContent = '🔁 今日待复习 ' + n + ' 词 · 点此专项复习';
+      dueBannerEl.classList.add('show');
+    } else {
+      dueBannerEl.classList.remove('show');
+      dueBannerEl.textContent = '';
+    }
+  }
+
+  // ---------------- v2.2 例句填空（cloze） ----------------
+  // 在例句中定位目标词（或其词形变化）：优先词边界 + 后缀，其次词干退化（y→i、去 e），最后子串
+  function findWordSpan(ex, word) {
+    const w = String(word || '').trim();
+    if (!ex || !w) return null;
+    const escRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const tries = [w];
+    if (/y$/i.test(w)) tries.push(w.slice(0, -1) + 'i');
+    if (/e$/i.test(w)) tries.push(w.slice(0, -1));
+    for (const t of tries) {
+      const m = new RegExp('\\b' + escRe(t) + '[a-z]*\\b', 'i').exec(ex);
+      if (m) return { start: m.index, end: m.index + m[0].length };
+    }
+    const idx = ex.toLowerCase().indexOf(w.toLowerCase());
+    if (idx >= 0) {
+      let end = idx + w.length;
+      while (end < ex.length && /[a-z]/i.test(ex[end])) end++;
+      return { start: idx, end };
+    }
+    return null;
+  }
+  function clozeFor(w) {
+    const ex = exOf(w);
+    if (!ex.ex) return null;
+    const span = findWordSpan(ex.ex, w.w);
+    if (!span) return null;
+    return { text: ex.ex.slice(0, span.start) + '____' + ex.ex.slice(span.end), zh: ex.ex_zh || '' };
+  }
+
+  // ---------------- v2.2 智能干扰项 ----------------
+  function levDist(a, b) {
+    const s = String(a || ''), t = String(b || '');
+    if (s === t) return 0;
+    const m = s.length, n = t.length;
+    if (!m) return n;
+    if (!n) return m;
+    let prev = new Array(n + 1);
+    for (let j = 0; j <= n; j++) prev[j] = j;
+    for (let i = 1; i <= m; i++) {
+      const cur = new Array(n + 1);
+      cur[0] = i;
+      for (let j = 1; j <= n; j++) {
+        cur[j] = Math.min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (s[i - 1] === t[j - 1] ? 0 : 1));
+      }
+      prev = cur;
+    }
+    return prev[n];
+  }
+  function scoreDistractor(target, cand, mode) {
+    let s = 0;
+    if (mode === 'rev') {
+      // 反向模式：干扰中文优先长度相近
+      const a = String(target.zh || ''), b = String(cand.zh || '');
+      const d = Math.abs(a.length - b.length);
+      if (d <= 1) s += 3; else if (d <= 2) s += 2; else if (d <= 4) s += 1;
+      if (a && b && a[0] === b[0]) s += 2;
+      return s;
+    }
+    const a = String(target.w || '').toLowerCase(), b = String(cand.w || '').toLowerCase();
+    if (a && b && a[0] === b[0]) s += 3;
+    const d = levDist(a, b);
+    if (d <= 3) s += 3; else if (d <= 5) s += 1;
+    if (Math.abs(a.length - b.length) <= 2) s += 2;
+    return s;
+  }
+  function pickDistractor(target, pool, mode) {
+    const others = pool.filter((w) => w.w !== target.w);
+    if (!others.length) return target;
+    // 随机抽 20 个候选（Fisher-Yates 前 20）
+    const arr = others.slice();
+    const n = Math.min(20, arr.length);
+    const sample = [];
+    for (let i = 0; i < n; i++) {
+      const j = i + Math.floor(Math.random() * (arr.length - i));
+      const tmp = arr[i]; arr[i] = arr[j]; arr[j] = tmp;
+      sample.push(arr[i]);
+    }
+    const scored = sample.map((w) => ({ w, s: scoreDistractor(target, w, mode) }));
+    const max = Math.max.apply(null, scored.map((x) => x.s));
+    if (max <= 0) return sample[Math.floor(Math.random() * sample.length)];
+    const top = scored.filter((x) => x.s >= max - 1);
+    return top[Math.floor(Math.random() * top.length)].w;
+  }
+
+  // ---------------- v2.2 成就 ----------------
+  const ACHIEVEMENTS = [
+    { id: 'correct10', name: '初露锋芒', desc: '累计答对 10 词', goal: 10, progress: () => totalCorrect() },
+    { id: 'correct100', name: '百词斩', desc: '累计答对 100 词', goal: 100, progress: () => totalCorrect() },
+    { id: 'correct1000', name: '千词王', desc: '累计答对 1000 词', goal: 1000, progress: () => totalCorrect() },
+    { id: 'combo10', name: '连对 10', desc: '连续答对 10 题', goal: 10, progress: () => state.maxCombo || 0 },
+    { id: 'combo30', name: '连对 30', desc: '连续答对 30 题', goal: 30, progress: () => state.maxCombo || 0 },
+    { id: 'days3', name: '坚持 3 天', desc: '连续学习 3 天', goal: 3, progress: () => streakDays() },
+    { id: 'days7', name: '坚持 7 天', desc: '连续学习 7 天', goal: 7, progress: () => streakDays() },
+    { id: 'days30', name: '坚持 30 天', desc: '连续学习 30 天', goal: 30, progress: () => streakDays() },
+    { id: 'fav20', name: '收藏家', desc: '收藏 20 个词', goal: 20, progress: () => state.favorites.length },
+    { id: 'allclear', name: '全表通关', desc: '任一词表掌握 100%', goal: 1, progress: () => (anyListMastered() ? 1 : 0) },
+    { id: 'nightowl', name: '夜猫子', desc: '23 点后答题', goal: 1, onAnswer: true, progress: () => (new Date().getHours() >= 23 ? 1 : 0) },
+    { id: 'earlybird', name: '早起鸟', desc: '6 点前答题', goal: 1, onAnswer: true, progress: () => (new Date().getHours() < 6 ? 1 : 0) }
+  ];
+  function totalCorrect() {
+    let c = 0;
+    Object.values(stats.days || {}).forEach((d) => { c += (d && d.correct) || 0; });
+    return c;
+  }
+  function anyListMastered() {
+    return lists().some((li) => {
+      const total = allWords().filter((w) => w.lists && w.lists.includes(li.id)).length;
+      return total > 0 && ((state.mastered[li.id] || []).length >= total);
+    });
+  }
+  function loadAchievements() {
+    try { const r = localStorage.getItem(STORE + 'achievements'); if (r) achievements = JSON.parse(r) || {}; } catch (e) { achievements = {}; }
+    if (!achievements || typeof achievements !== 'object') achievements = {};
+  }
+  function saveAchievements() {
+    try { localStorage.setItem(STORE + 'achievements', JSON.stringify(achievements)); } catch (e) { /* quota */ }
+  }
+  function checkAchievements(fromAnswer) {
+    const unlocked = [];
+    ACHIEVEMENTS.forEach((a) => {
+      if (achievements[a.id]) return;
+      let p;
+      try { p = a.onAnswer ? (fromAnswer ? a.progress() : 0) : a.progress(); } catch (e) { p = 0; }
+      if ((p || 0) >= a.goal) { achievements[a.id] = dayKey(); unlocked.push(a); }
+    });
+    if (unlocked.length) {
+      saveAchievements();
+      unlocked.forEach((a) => showToast('🏆 解锁成就：' + a.name));
+    }
+    return unlocked;
+  }
+  let toastQueue = [];
+  let toastBusy = false;
+  function showToast(msg) {
+    if (!toastEl) return;
+    toastQueue.push(msg);
+    if (!toastBusy) nextToast();
+  }
+  function nextToast() {
+    const msg = toastQueue.shift();
+    if (!msg) { toastBusy = false; return; }
+    toastBusy = true;
+    toastEl.textContent = msg;
+    toastEl.classList.add('show');
+    setTimeout(() => {
+      toastEl.classList.remove('show');
+      setTimeout(nextToast, 150);
+    }, 2500);
+  }
+  function renderCombo() {
+    if (!comboEl) return;
+    const c = state.combo || 0;
+    comboEl.textContent = c >= 3 ? '🔥x' + c : '';
   }
 
   // ---------------- 统计（aorb:stats） ----------------
@@ -282,13 +467,19 @@ const optionsCol = $('#options-col');
 
   function pickTarget(words) {
     const now = Date.now();
+    const clozeOnly = state.mode === 'cloze';
+    const okWord = (w) => !clozeOnly || !!clozeFor(w);
+    // v2.2：例句填空模式只从有可用例句的词里出题（无例句/匹配不到目标词→跳过）
+    let words2 = clozeOnly ? words.filter(okWord) : words;
+    if (!words2.length) words2 = words;
+    words = words2;
     // 1) 答错后段重现（本轮已答过 at 题后才重新插入）
     if (round.requeue && round.requeue.length) {
       const i = round.requeue.findIndex((r) => round.answered >= r.at);
       if (i >= 0) {
         const item = round.requeue.splice(i, 1)[0];
         const hit = words.find((x) => x.w === item.w) || allWords().find((x) => x.w === item.w);
-        if (hit) return hit;
+        if (hit && okWord(hit)) return hit;
       }
     }
     const pool = words.filter((w) => !round.usedCorrect.includes(w.w) && !round.usedWrong.includes(w.w));
@@ -319,7 +510,8 @@ const optionsCol = $('#options-col');
     }
     const target = pickTarget(words);
     const others = words.filter((w) => w.w !== target.w);
-    const distractor = others.length ? others[Math.floor(Math.random() * others.length)] : target;
+    // v2.2：智能干扰项（同首字母 / 编辑距离≤3 / 长度差≤2 打分；反向模式按中文长度）
+    const distractor = pickDistractor(target, others.length ? others : words, state.mode);
     let opts = [target, distractor];
     if (Math.random() < 0.5) opts.reverse();
     round.current = target;
@@ -340,6 +532,8 @@ const optionsCol = $('#options-col');
     if (state.mode === 'listen') speakWord(target.w);
     else if (state.mode === 'def') speak(target.def);
     renderDot();
+    renderCombo();
+    renderDueBanner();
     saveState();
   }
 
@@ -348,16 +542,52 @@ const optionsCol = $('#options-col');
     if (state.mode === 'zh') return target.zh || target.w;
     if (state.mode === 'listen') return '🔊 点击重听';
     if (state.mode === 'rev') return target.w;
+    if (state.mode === 'cloze') {
+      const c = clozeFor(target);
+      return c ? c.text : (target.def || target.w);
+    }
+    if (state.mode === 'spell') return target.zh || target.w;
     return target.def;
   }
 
   function commitQuestion(target, opts) {
     stemEl.textContent = stemTextFor(target);
     stemEl.classList.toggle('listen-stem', state.mode === 'listen');
+    stemEl.classList.toggle('cloze-stem', state.mode === 'cloze');
     stemEl.classList.remove('favorited');
     if (isFavorite(target)) stemEl.classList.add('favorited');
     stemEl.querySelector?.('.stamp')?.remove();
     hideExplain();
+
+    // v2.2：题干下方小字（例句中文 / 音标）
+    if (stemSubEl) {
+      if (state.mode === 'cloze') {
+        const c = clozeFor(target);
+        stemSubEl.textContent = c ? c.zh : '';
+      } else if (state.mode === 'spell') {
+        stemSubEl.textContent = target.ipa || '';
+      } else {
+        stemSubEl.textContent = '';
+      }
+    }
+
+    // v2.2：拼写模式 → 选项区换成输入框 + 确认按钮
+    if (state.mode === 'spell') {
+      optionsCol.innerHTML = '<div class="spell-box">' +
+        '<input id="spell-input" type="text" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" placeholder="输入英文拼写">' +
+        '<button id="spell-submit" type="button">确认</button>' +
+        '</div>';
+      const inp = $('#spell-input');
+      const sbtn = $('#spell-submit');
+      if (sbtn) sbtn.addEventListener('click', submitSpell);
+      if (inp) {
+        inp.addEventListener('keydown', function (ev) {
+          if (ev.key === 'Enter') { ev.preventDefault(); submitSpell(); }
+        });
+        try { inp.focus(); } catch (e) { /* ignore */ }
+      }
+      return;
+    }
 
     optionsCol.innerHTML = opts.map((w, i) => {
       const label = state.mode === 'rev' ? (w.zh || w.w) : w.w;
@@ -448,12 +678,16 @@ const optionsCol = $('#options-col');
     el.classList.remove('show');
     el.innerHTML = '';
   }
-  function showExplain(target) {
+  function showExplain(target, correct) {
     const el = explainEl();
     if (!el) return;
     if (!state.explain) { hideExplain(); return; }
     const ex = exOf(target);
-    el.innerHTML =
+    // v2.2：拼写模式答错 → 讲解卡显示正确拼写
+    const spellLine = (state.mode === 'spell' && correct === false)
+      ? '<div class="ex-line ex-spell">正确拼写：<b>' + esc(target.w) + '</b></div>'
+      : '';
+    el.innerHTML = spellLine +
       '<div class="ex-line ex-zh">' + esc(target.zh || '') + '</div>' +
       (ex.ex ? '<div class="ex-line ex-en">' + esc(ex.ex) + '</div>' : '') +
       (ex.ex_zh ? '<div class="ex-line ex-en-zh">' + esc(ex.ex_zh) + '</div>' : '') +
@@ -465,9 +699,28 @@ const optionsCol = $('#options-col');
 
   function selectOption(idx) {
     if (!round || round.feedback) return;
+    if (state.mode === 'spell') return;
     round.feedback = true;
     round.selIdx = idx;
-    const correct = idx === round.correctIdx;
+    applyAnswer(idx === round.correctIdx);
+  }
+
+  // v2.2 拼写模式提交（大小写不敏感、去首尾空格）
+  function submitSpell() {
+    if (!round || round.feedback) return;
+    const inp = $('#spell-input');
+    if (!inp) return;
+    const val = String(inp.value || '').trim();
+    if (!val) return;
+    round.feedback = true;
+    round.selIdx = -1;
+    const target = round.current;
+    const correct = val.toLowerCase() === String(target.w || '').trim().toLowerCase();
+    round.spellAnswer = val;
+    applyAnswer(correct);
+  }
+
+  function applyAnswer(correct) {
     const target = round.current;
     round.answered = (round.answered || 0) + 1;
 
@@ -490,10 +743,16 @@ const optionsCol = $('#options-col');
     statsRecord(correct);
     playSfx(correct);
     if (!correct && state.vibrate && navigator.vibrate) { try { navigator.vibrate(60); } catch (e) {} }
+    // v2.2：连对计数 + 成就检查
+    state.combo = correct ? (state.combo || 0) + 1 : 0;
+    if (state.combo > (state.maxCombo || 0)) state.maxCombo = state.combo;
+    checkAchievements(true);
+    renderCombo();
+    renderDueBanner();
     state.round = round;
     saveState();
     applyFeedbackUI(correct);
-    showExplain(target);
+    showExplain(target, correct);
 
     const delay = state.explain ? (correct ? 1400 : 2200) : (correct ? 900 : 1400);
     setTimeout(() => {
@@ -508,6 +767,14 @@ const optionsCol = $('#options-col');
   }
 
   function applyFeedbackUI(correct) {
+    // v2.2：拼写模式给输入框标色
+    if (state.mode === 'spell') {
+      const inp = $('#spell-input');
+      const sbtn = $('#spell-submit');
+      if (inp) { inp.disabled = true; inp.classList.add(correct ? 'correct' : 'wrong'); }
+      if (sbtn) sbtn.disabled = true;
+      return;
+    }
     const btns = $$('#options-col .option');
     btns.forEach((el) => { el.classList.add('disabled'); el.classList.remove('correct', 'wrong', 'reveal'); });
     const sel = btns[round.selIdx];
@@ -528,6 +795,7 @@ const optionsCol = $('#options-col');
   }
 
   function clearFeedbackUI() {
+    if (state.mode === 'spell') { hideExplain(); return; }
     const btns = $$('#options-col .option');
     btns.forEach((el) => {
       el.classList.remove('disabled', 'correct', 'wrong', 'reveal');
@@ -543,6 +811,87 @@ const optionsCol = $('#options-col');
     renderCompletionList();
     startConfetti();
   }
+
+  // v2.2 成绩卡：800x1000 深色卡，纯 canvas 手绘，toDataURL 下载 PNG
+  function makeScoreCard() {
+    const W = 800, H = 1000;
+    const cv = document.createElement('canvas');
+    cv.width = W; cv.height = H;
+    const ctx = cv.getContext('2d');
+    const g = ctx.createLinearGradient(0, 0, 0, H);
+    g.addColorStop(0, '#0a0a0a'); g.addColorStop(1, '#101a2e');
+    ctx.fillStyle = g; ctx.fillRect(0, 0, W, H);
+    ctx.strokeStyle = '#3b82f6'; ctx.lineWidth = 6; ctx.strokeRect(16, 16, W - 32, H - 32);
+
+    ctx.textAlign = 'center';
+    ctx.fillStyle = '#ffffff';
+    ctx.font = 'bold 76px system-ui, sans-serif';
+    ctx.fillText('A or B', W / 2, 132);
+    ctx.font = '26px system-ui, sans-serif';
+    ctx.fillStyle = '#9ca3af';
+    ctx.fillText('英语口语高频词表 · 本轮成绩', W / 2, 178);
+
+    const words = (round && round.history) || [];
+    ctx.textAlign = 'left';
+    ctx.font = 'bold 30px system-ui, sans-serif';
+    ctx.fillStyle = '#60a5fa';
+    ctx.fillText('本轮答对 ' + words.length + ' 词', 70, 258);
+    ctx.font = '28px ui-monospace, Menlo, monospace';
+    ctx.fillStyle = '#e5e7eb';
+    const shown = words.slice(0, 18);
+    shown.forEach((w, i) => {
+      const col = i % 2, row = Math.floor(i / 2);
+      ctx.fillText((i + 1) + '. ' + w, 70 + col * 350, 306 + row * 44);
+    });
+    if (words.length > shown.length) {
+      ctx.fillStyle = '#9ca3af';
+      ctx.fillText('… 共 ' + words.length + ' 词', 70, 306 + Math.ceil(shown.length / 2) * 44);
+    }
+
+    const today = stats.days[dayKey()] || { answered: 0, correct: 0 };
+    const rate = today.answered ? Math.round(today.correct / today.answered * 100) : 0;
+    const boxY = 720;
+    ctx.fillStyle = '#131313';
+    ctx.fillRect(56, boxY - 56, W - 112, 136);
+    ctx.strokeStyle = '#272727'; ctx.lineWidth = 2;
+    ctx.strokeRect(56, boxY - 56, W - 112, 136);
+    const cols = [
+      ['今日答题', String(today.answered)],
+      ['正确率', rate + '%'],
+      ['连续天数', String(streakDays())]
+    ];
+    cols.forEach((c, i) => {
+      const x = 56 + (W - 112) * (i + 0.5) / 3;
+      ctx.textAlign = 'center';
+      ctx.fillStyle = '#ffffff';
+      ctx.font = 'bold 40px system-ui, sans-serif';
+      ctx.fillText(c[1], x, boxY + 8);
+      ctx.fillStyle = '#9ca3af';
+      ctx.font = '22px system-ui, sans-serif';
+      ctx.fillText(c[0], x, boxY + 46);
+    });
+
+    ctx.textAlign = 'center';
+    ctx.fillStyle = '#9ca3af';
+    ctx.font = '24px system-ui, sans-serif';
+    ctx.fillText(dayKey(), W / 2, 886);
+    ctx.fillStyle = '#60a5fa';
+    ctx.font = '22px system-ui, sans-serif';
+    ctx.fillText('https://jangviktor-web.github.io/a-or-b-words/', W / 2, 930);
+
+    try {
+      const url = cv.toDataURL('image/png');
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = 'aorb-score-' + dayKey() + '.png';
+      document.body.appendChild(a);
+      a.click();
+      setTimeout(() => a.remove(), 500);
+    } catch (e) { alert('生成成绩卡失败：' + e.message); }
+    return cv;
+  }
+  var scoreBtn = $('#btn-scorecard');
+  if (scoreBtn) scoreBtn.addEventListener('click', makeScoreCard);
 
   function renderCompletionList() {
     const cont = $('#complete-words');
@@ -752,6 +1101,11 @@ const optionsCol = $('#options-col');
     if (completeEl.classList.contains('show')) return;
     const tag = (ev.target && ev.target.tagName || '').toUpperCase();
     if (tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA') return;
+    // v2.2：拼写模式 1/2/↑↓/a/b 不误触（只保留 F 收藏）
+    if (state.mode === 'spell') {
+      if (ev.key === 'f' || ev.key === 'F') { ev.preventDefault(); stemEl.click(); }
+      return;
+    }
     if (ev.key === 'ArrowUp' || ev.key === 'a' || ev.key === 'A' || ev.key === '1') {
       ev.preventDefault(); selectOption(0);
     } else if (ev.key === 'ArrowDown' || ev.key === 'b' || ev.key === 'B' || ev.key === '2') {
@@ -768,6 +1122,17 @@ const optionsCol = $('#options-col');
   loadState();
   loadSrs();
   loadStats();
+  loadAchievements();
+  renderCombo();
+  renderDueBanner();
+  if (dueBannerEl) {
+    dueBannerEl.addEventListener('click', function () {
+      const ws = dueWords();
+      if (!ws.length) return;
+      shell.scrollTo({ top: 0, behavior: 'smooth' });
+      startRound(ws);
+    });
+  }
   applyTheme(state.theme);
   applyFont(state.font);
   applyStemSize(state.stemSize);
@@ -939,7 +1304,20 @@ const optionsCol = $('#options-col');
       '<h3>近 14 天每日答对</h3>',
       '<div class="bars">' + bars + '</div>',
       '<h3>各词表掌握进度</h3>',
-      '<div class="stat-lists">' + listBars + '</div>'
+      '<div class="stat-lists">' + listBars + '</div>',
+      '<h3>成就</h3>',
+      '<div class="ach-grid">' + ACHIEVEMENTS.map((a) => {
+        const d = achievements[a.id];
+        let p = 0;
+        try { p = a.progress() || 0; } catch (e) { p = 0; }
+        p = Math.min(a.goal, p);
+        return '<div class="ach-card' + (d ? ' done' : '') + '">' +
+          '<div class="ach-icon">' + (d ? '🏆' : '🔒') + '</div>' +
+          '<div class="ach-name">' + esc(a.name) + '</div>' +
+          '<div class="ach-desc">' + esc(a.desc) + '</div>' +
+          '<div class="ach-state">' + (d ? '达成 ' + esc(d) : p + '/' + a.goal) + '</div>' +
+          '</div>';
+      }).join('') + '</div>'
     ].join('');
   }
 
@@ -1042,6 +1420,11 @@ const optionsCol = $('#options-col');
       '<option value="' + m.id + '"' + (state.mode === m.id ? ' selected' : '') + '>' + m.name + '</option>'
     ).join('');
     return [
+      // v2.2：查词（输入英文前缀实时过滤）
+      '<div class="dict-box">',
+      '<input type="text" id="dict-search" placeholder="🔍 查词：输入英文前缀（最多 20 条）" autocomplete="off" autocapitalize="off" spellcheck="false">',
+      '<div id="dict-results"></div>',
+      '</div>',
       '<div class="goal-box">',
       '<div class="field"><label>每日目标（3–30，左右键可调）</label></div>',
       '<div style="font-size:clamp(24px,6vw,34px);font-weight:800;color:var(--accent);" id="goal-val">' + state.dailyGoal + '</div>',
@@ -1083,6 +1466,58 @@ const optionsCol = $('#options-col');
       '<div class="learn-view" id="learn-view"></div>',
       '<p class="kbd-help">快捷键：↑/↓ 或 1/2 选答 ・ F 收藏 ・ 空格 重听（听力模式）</p>'
     ].join('');
+  }
+
+  // ---------------- v2.2 查词（纯前端过滤 WORD_DATA） ----------------
+  function renderDictResults(q) {
+    const box = $('#dict-results');
+    if (!box) return;
+    const pre = String(q || '').trim().toLowerCase();
+    if (!pre) { box.innerHTML = ''; return; }
+    const hits = allWords()
+      .filter((w) => String(w.w || '').toLowerCase().startsWith(pre))
+      .slice(0, 20);
+    if (!hits.length) {
+      box.innerHTML = '<p class="empty-msg">没有以「' + esc(pre) + '」开头的词</p>';
+      return;
+    }
+    box.innerHTML = hits.map((w, i) =>
+      '<div class="dict-item" data-i="' + i + '">' +
+      '<div class="dict-row">' +
+      '<span class="dict-w">' + esc(w.w) + '</span>' +
+      '<span class="dict-ipa">' + esc(w.ipa || '') + '</span>' +
+      '<span class="dict-zh">' + esc(w.zh || '') + '</span>' +
+      '</div>' +
+      '<div class="dict-detail"></div>' +
+      '</div>'
+    ).join('');
+    $$('#dict-results .dict-item').forEach((it) => {
+      const w = hits[+it.dataset.i];
+      const row = it.querySelector('.dict-row');
+      const det = it.querySelector('.dict-detail');
+      row.addEventListener('click', function () {
+        if (det.innerHTML) { det.innerHTML = ''; return; }
+        const ex = exOf(w);
+        det.innerHTML =
+          '<div class="dd-def">' + esc(w.def || '') + '</div>' +
+          (ex.ex ? '<div class="dd-ex">' + esc(ex.ex) + '</div>' : '') +
+          (ex.ex_zh ? '<div class="dd-ex-zh">' + esc(ex.ex_zh) + '</div>' : '') +
+          '<div class="dd-actions">' +
+          '<button type="button" class="dd-speak">🔊 发音</button>' +
+          '<button type="button" class="dd-star">' + (isFavorite(w) ? '★ 已收藏' : '☆ 收藏') + '</button>' +
+          '</div>';
+        const sp = det.querySelector('.dd-speak');
+        if (sp) sp.onclick = function (ev) { ev.stopPropagation(); speakWord(w.w); };
+        const st = det.querySelector('.dd-star');
+        if (st) st.onclick = function (ev) {
+          ev.stopPropagation();
+          if (isFavorite(w)) state.favorites = state.favorites.filter((x) => x !== w.w);
+          else state.favorites.push(w.w);
+          saveState();
+          this.textContent = isFavorite(w) ? '★ 已收藏' : '☆ 收藏';
+        };
+      });
+    });
   }
 
   function wireSettingsPanel(tab) {
@@ -1276,6 +1711,8 @@ const optionsCol = $('#options-col');
 
   // 学习面板交互
   function wireLearnPanel() {
+    const dict = $('#dict-search');
+    if (dict) dict.oninput = function () { renderDictResults(this.value); };
     const slider = $('#goal-slider');
     const valEl = $('#goal-val');
     if (slider) {
@@ -1574,6 +2011,6 @@ const optionsCol = $('#options-col');
   renderSettings(state.settingsTab === 'home' ? 'learn' : (state.settingsTab || 'learn'));
 
   // 暴露供调试
-  window.__AORB = { state, startRound, drawQuestion, applyTheme, applyFont, music, srs: () => srs, stats: () => stats, weakWords };
+  window.__AORB = { state, startRound, drawQuestion, applyTheme, applyFont, music, srs: () => srs, stats: () => stats, weakWords, dueWords, clozeFor, pickDistractor, ACHIEVEMENTS, achievements: () => achievements, checkAchievements, makeScoreCard, renderDictResults, submitSpell };
 
 })();
