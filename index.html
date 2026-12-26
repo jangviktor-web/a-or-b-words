@@ -1,0 +1,54 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>A or B — 英语口语高频词表</title>
+<link rel="stylesheet" href="assets/styles.css">
+</head>
+<body>
+<div id="shell">
+  <!-- 答题页 -->
+  <section id="quiz" class="page">
+    <div id="loader">
+      <div class="skeleton wide"></div>
+      <div class="skeleton short"></div>
+      <div class="skeleton narrow"></div>
+      <div style="margin-top:14px;color:var(--text-muted);font-size:0.95rem;">正在加载词表…</div>
+    </div>
+    <div id="quiz-hint" class="hint-overlay">
+      <div>Scroll down into settings, scroll up to game.</div>
+      <button class="close">✕</button>
+    </div>
+    <div class="quiz-pad"></div>
+    <div id="stem">加载中…</div>
+    <div id="options-wrap">
+      <div id="dot-row"><div class="dot-matrix" id="dot"></div></div>
+      <div id="options-col"></div>
+    </div>
+    <div id="complete">
+      <h2 id="complete-title">本轮完成</h2>
+      <div id="complete-words"></div>
+      <canvas id="confetti"></canvas>
+      <button class="btn-done" id="complete-done">Done</button>
+    </div>
+  </section>
+  <!-- 设置页 -->
+  <section id="settings" class="page">
+    <nav class="iconbar"><div id="iconbar"></div></nav>
+    <div class="settings-wrap">
+      <div id="settings-hint" class="hint-overlay">
+        <div><div class="hint-line">💡 提示：<b>向上滑动滑块</b> 设置每日目标</div><div class="hint-line">💡 提示：<b>点击左侧「主页」按钮</b> 返回答题</div></div>
+        <button class="close">✕</button>
+      </div>
+      <div id="settings-main"></div>
+    </div>
+  </section>
+</div>
+<script src="assets/themes.js"></script>
+<script src="assets/reading.js"></script>
+<script src="assets/music.js"></script>
+<script src="data/words.js"></script>
+<script src="assets/app.js"></script>
+</body>
+</html>
